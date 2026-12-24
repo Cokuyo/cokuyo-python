@@ -1,0 +1,388 @@
+"""The client of a server."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Mapping
+from datetime import datetime, timedelta
+from numbers import Integral, Real
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, overload
+
+from cokuyo import _native
+from cokuyo._errors import ClosedError, InvalidError
+from cokuyo._values import (
+    EPOCH,
+    Connection,
+    Data,
+    EveryNews,
+    News,
+    Reading,
+    Stored,
+    Variable,
+)
+
+if TYPE_CHECKING:
+    from types import TracebackType
+
+    from typing_extensions import Self
+
+N = TypeVar("N")
+
+
+@overload
+def connect(
+    address: str,
+    *,
+    token: str,
+    authorities: str | bytes | None = None,
+    key: str | None = None,
+) -> Client: ...
+
+
+@overload
+def connect(
+    address: str,
+    *,
+    email: str,
+    password: str,
+    authorities: str | bytes | None = None,
+    key: str | None = None,
+) -> Client: ...
+
+
+def connect(  # noqa: PLR0913
+    address: str,
+    *,
+    token: str | None = None,
+    email: str | None = None,
+    password: str | None = None,
+    authorities: str | bytes | None = None,
+    key: str | None = None,
+) -> Client:
+    """Log in at a server.
+
+    Args:
+        address: Such as ``"https://planta-norte"`` or ``"planta-norte:8443"``.
+        token: The token of a service account, as programs use.
+        email: The email of a person, with their password.
+        password: The password of that person.
+        authorities: Trusts the servers whose certificate one of these authorities
+            signed, in PEM, instead of those that the operating system trusts.
+        key: Trusts only the server whose key has this fingerprint, whatever its
+            certificate says. ``cokuyo-server init`` shows it, and so does
+            `UntrustedError`.
+
+    Raises:
+        Error: When the server cannot be reached, is not trusted or refuses the
+            login.
+
+    """
+    is_person = email is not None and password is not None
+    if (token is None) is not is_person or (email is None) is not (password is None):
+        message = "give the token of a service account, or an email and its password"
+        raise InvalidError(message)
+    if authorities is not None and key is not None:
+        message = "give the authorities to trust or the key, not both"
+        raise InvalidError(message)
+    if isinstance(authorities, str):
+        authorities = authorities.encode()
+    return Client(_native.connect(address, token, email, password, authorities, key))
+
+
+class Client:
+    """An account at work in a server. It comes from `connect`.
+
+    Several threads may use it at once, and they share one connection.
+    """
+
+    def __init__(self, native: Any) -> None:  # noqa: ANN401
+        self._native = native
+
+    @overload
+    def read(  # type: ignore[overload-overlap]
+        self, variables: Variable, *, give_up_after: float | None = None
+    ) -> Reading: ...
+
+    @overload
+    def read(
+        self, variables: Iterable[Variable], *, give_up_after: float | None = None
+    ) -> list[Reading]: ...
+
+    def read(
+        self,
+        variables: Variable | Iterable[Variable],
+        *,
+        give_up_after: float | None = None,
+    ) -> Reading | list[Reading]:
+        """Read what a variable has now, or several, once.
+
+        Args:
+            variables: One variable, or several.
+            give_up_after: How many seconds to insist while there is no connection:
+                10 unless it is given.
+
+        Returns:
+            What the variable has, or a list in the order of the variables.
+
+        Raises:
+            VariablesError: When some of them cannot be read. It says which.
+            Error: When none could be asked for.
+
+        """
+        readings: list[Reading] = self._native.read(_names(variables), give_up_after)
+        return readings[0] if isinstance(variables, int | str) else readings
+
+    def write(
+        self,
+        variable: Variable,
+        value: Data,
+        *,
+        time: datetime | None = None,
+        give_up_after: float | None = None,
+    ) -> Stored:
+        """Write a value to a variable, and wait until it is stored.
+
+        If the connection is lost before the answer, the same write is sent again
+        for a while, and never done twice. A write that the server refused is not
+        sent again: another one may have followed it, and the old value would win.
+
+        Args:
+            variable: The variable.
+            value: Its new value.
+            time: When it was produced, with its time zone. It is the time of the
+                server unless it is given.
+            give_up_after: How many seconds to insist until the server answers: 10
+                unless it is given, and 600 at most.
+
+        Raises:
+            WriteUnknownError: When no answer came in time, so it may be done or
+                not.
+            Error: When it was not done.
+
+        """
+        return self.write_all(
+            [(variable, value)], time=time, give_up_after=give_up_after
+        )
+
+    def write_all(
+        self,
+        values: Mapping[Variable, Data]
+        | Mapping[str, Data]
+        | Mapping[int, Data]
+        | Iterable[tuple[Variable, Data]],
+        *,
+        time: datetime | None = None,
+        give_up_after: float | None = None,
+    ) -> Stored:
+        """Write several values at once: all of them, or none.
+
+        It is as `write`, with a dictionary of variables and values, or with pairs
+        of them.
+        """
+        time_us = None if time is None else _micros(time)
+        pairs = values.items() if isinstance(values, Mapping) else values
+        data = [(variable, _data(value)) for variable, value in pairs]
+        stored: Stored = self._native.write(data, time_us, give_up_after)
+        return stored
+
+    def follow(
+        self,
+        variables: Variable | Iterable[Variable],
+        *,
+        interval: float | None = None,
+        give_up_after: float | None = None,
+    ) -> Following:
+        """Follow the last value of some variables, as screens need.
+
+        It never falls behind: when a variable changes several times before the
+        program takes it, only the last value is given.
+
+        Args:
+            variables: One variable, or several.
+            interval: The shortest time between two values of a variable, in
+                seconds: 0.1 unless it is given.
+            give_up_after: How many seconds to insist on beginning, while there is
+                no connection: 10 unless it is given.
+
+        Raises:
+            VariablesError: When some of them cannot be followed. It says which.
+            Error: When it could not begin.
+
+        """
+        return Following(
+            self._native.follow(_names(variables), interval, give_up_after)
+        )
+
+    def follow_every(
+        self,
+        variables: Variable | Iterable[Variable],
+        *,
+        after: int | None = None,
+        give_up_after: float | None = None,
+    ) -> FollowingEvery:
+        """Follow every change of some variables, as programs that count need.
+
+        The changes are given in order and already stored. After losing the
+        connection, it goes on where it was. A program that is slow for a while
+        misses nothing either: the server keeps the changes.
+
+        Args:
+            variables: One variable, or several: 10,000 at most.
+            after: Begins with the changes after this batch, instead of those from
+                now on. It is what `FollowingEvery.last_seq` gave before the
+                program was stopped.
+            give_up_after: How many seconds to insist on beginning, while there is
+                no connection: 10 unless it is given.
+
+        Raises:
+            VariablesError: When some of them cannot be followed. It says which.
+            Error: When it could not begin.
+
+        """
+        return FollowingEvery(
+            self._native.follow_every(_names(variables), after, give_up_after)
+        )
+
+    @property
+    def connection(self) -> Connection:
+        """How the live connection is, which programs show or log.
+
+        They do not need it to work.
+        """
+        connection: Connection = self._native.connection()
+        return connection
+
+    def log_out(self) -> None:
+        """End the session of a person at the server, and close the client.
+
+        Raises:
+            Error: When the server could not be told. The client goes on open.
+
+        """
+        self._native.log_out()
+        self.close()
+
+    def close(self) -> None:
+        """Close the client, and all that it follows. The session does not end."""
+        self._native.close()
+
+    def __enter__(self) -> Self:
+        """Give the client, which is closed at the end of the ``with``."""
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Close the client."""
+        self.close()
+
+
+class _Followed(Generic[N]):
+    """What a program follows, until it is closed.
+
+    It gives its news in a ``for``, which never ends by itself: it ends when
+    another thread closes it, or with an error when there will be no more news. The
+    connection may be lost and come back many times without any error.
+    """
+
+    def __init__(self, native: Any) -> None:  # noqa: ANN401
+        self._native = native
+
+    def next(self, timeout: float | None = None) -> N | None:
+        """Wait for the next news.
+
+        Args:
+            timeout: How many seconds to wait at most, or ``None`` to wait for as
+                long as it takes.
+
+        Returns:
+            The news, or ``None`` when there were none in that time. They are not
+            lost: they are given later.
+
+        Raises:
+            ClosedError: When it is closed.
+            Error: When there will be no more news: the session ended, the server
+                refused it, or every variable is lost.
+
+        """
+        news: N | None = self._native.next(timeout)
+        if news is None and self._native.is_closed():
+            message = "it is closed"
+            raise ClosedError(message)
+        return news
+
+    def close(self) -> None:
+        """Stop following. It may be called from another thread."""
+        self._native.close()
+
+    def __iter__(self) -> Iterator[N]:
+        """Give the news one by one."""
+        return self
+
+    def __next__(self) -> N:
+        """Wait for the next news."""
+        news: N | None = self._native.next(None)
+        if news is None:
+            raise StopIteration
+        return news
+
+    def __enter__(self) -> Self:
+        """Give this, which is closed at the end of the ``with``."""
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Stop following."""
+        self.close()
+
+
+class Following(_Followed[News]):
+    """The last value of some variables. It comes from `Client.follow`."""
+
+
+class FollowingEvery(_Followed[EveryNews]):
+    """Every change of some variables. It comes from `Client.follow_every`."""
+
+    @property
+    def last_seq(self) -> int:
+        """The last batch that was given.
+
+        A program that wants to go on after a restart keeps it with its own data,
+        once it has done its work with that batch, and gives it as the ``after`` of
+        `Client.follow_every`.
+        """
+        seq: int = self._native.last_seq()
+        return seq
+
+
+def _names(variables: Variable | Iterable[Variable]) -> list[Variable]:
+    # A text is also an iterable, of its letters.
+    if isinstance(variables, int | str):
+        return [variables]
+    return list(variables)
+
+
+def _micros(time: datetime) -> int:
+    """Give the microseconds since 1970, in UTC."""
+    if time.utcoffset() is None:
+        message = "the time of a value needs its time zone"
+        raise InvalidError(message)
+    return (time - EPOCH) // timedelta(microseconds=1)
+
+
+def _data(value: object) -> Data:
+    """Give the plain value of a number of another library, such as NumPy."""
+    if isinstance(value, bool | int | float | str):
+        return value
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, Real):
+        return float(value)
+    message = f"a value is a bool, an int, a float or a str, not {type(value).__name__}"
+    raise TypeError(message)
