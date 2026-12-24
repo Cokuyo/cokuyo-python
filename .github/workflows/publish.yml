@@ -1,0 +1,117 @@
+# Publishes the package when a tag such as v0.1.0 is pushed. PyPI trusts this file of
+# this repository, so there is no token to keep.
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check the version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: The tag is of main, and of the version in Cargo.toml
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+            { echo "::error::$GITHUB_REF_NAME is not in main"; exit 1; }
+          version="v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          [ "$version" = "$GITHUB_REF_NAME" ] ||
+            { echo "::error::the tag is $GITHUB_REF_NAME and Cargo.toml says $version"; exit 1; }
+          grep -qF "## ${version#v}" CHANGELOG.md ||
+            { echo "::error::CHANGELOG.md says nothing of ${version#v}"; exit 1; }
+
+  wheel:
+    name: Build for ${{ matrix.name }}
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - name: Linux on x86-64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          # Also a Raspberry Pi with a system of 64 bits.
+          - name: Linux on ARM64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: Windows on x86-64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - name: macOS on Apple silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - name: macOS on Intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: "2_28"
+          args: --release --locked --out dist
+
+      # Apple silicon runs what is for Intel only with a Python for Intel.
+      - name: Test what was built
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --group test
+          python -m pip install --no-index --find-links dist cokuyo
+          python -m pytest
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist
+
+  source:
+    name: Pack the source
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-source
+          path: dist
+
+  publish:
+    name: Publish on PyPI
+    needs: [wheel, source]
+    runs-on: ubuntu-latest
+    permissions:
+      # To prove to PyPI that it is this workflow.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

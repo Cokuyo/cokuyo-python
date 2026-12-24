@@ -1,2 +1,89 @@
-# cokuyo-python
-Official Python SDK for Cokuyo.
+# cokuyo
+
+The Python SDK of [Cokuyo](https://github.com/Cokuyo), a SCADA platform. It follows,
+reads and writes the variables of a plant.
+
+```sh
+pip install cokuyo
+```
+
+```python
+import cokuyo
+
+with cokuyo.connect("https://planta-norte", token=token) as plant:
+    plant.write("/north/pump1/start", True)
+    print(plant.read("/north/line1/temperature").value)
+
+    for news in plant.follow(["/north/line1/temperature"]):
+        match news:
+            case cokuyo.Update(name, _, value, is_current):
+                print(name, value, "up to date:", is_current)
+            case cokuyo.Lost(name, error):
+                print(name, "is no longer followed:", error)
+```
+
+It is the [Rust SDK](https://github.com/Cokuyo/cokuyo-rust) with a Python face, so both
+do the same when the network fails. The administration of a plant (its tree, users and
+roles) is not in it yet. Until version 1.0, anything may change.
+
+It needs Python 3.10 or later. There are packages for Linux (x86-64 and ARM64, such as a
+Raspberry Pi with a system of 64 bits), Windows (x86-64) and macOS. Elsewhere, `pip`
+compiles it, which needs [Rust](https://rustup.rs) and a C compiler.
+
+## When the connection is lost
+
+The SDK connects again by itself, first after about a second and then less often, up to
+every 30 seconds.
+
+- **What is followed** goes on. Meanwhile each value is marked as not current. `follow`
+  then gives what each variable has now, and `follow_every` gives the changes that were
+  missed, in order and only once.
+- **A write without an answer** is sent again for 10 seconds, or for as long as the
+  program says, up to 10 minutes. The server knows it by its number, so it is never done
+  twice. After that it is a `WriteUnknownError`: it may be done or not.
+- **A write that the server refused** is never sent again by itself. After an order of 50
+  and another of 60, a late 50 would win.
+
+To go on after a restart of the program, keep `last_seq` with your own data and give it to
+`follow_every(..., after=last_seq)`. The SDK keeps nothing on disk.
+
+What happens with the connection goes to the logger `cokuyo` of
+[`logging`](https://docs.python.org/3/library/logging.html).
+
+## Whom to trust
+
+The SDK trusts the certificates that the operating system trusts. A server at a plant often
+has its own:
+
+```python
+# The authority of the plant.
+cokuyo.connect("planta-norte", token=token, authorities=Path("plant.crt").read_text())
+# Or the key of the server, whose fingerprint `cokuyo-server init` shows.
+cokuyo.connect("planta-norte", token=token, key="3A:5F:...")
+```
+
+## Threads, asyncio and processes
+
+A call waits until it is done, and lets the other threads work meanwhile. A client may be
+used from several threads.
+
+- To do something else between the news, `line.next(timeout=1)` gives `None` when there
+  were none in that time. Nothing is lost.
+- `line.close()`, from any thread, ends the `for` that waits for its news.
+- In asyncio, call it in a thread: `await asyncio.to_thread(plant.read, "/north/speed")`.
+- A process made with `fork` has to connect again.
+
+## Examples
+
+They read the address, the token and the fingerprint of the key from `COKUYO_ADDRESS`,
+`COKUYO_TOKEN` and, if it is needed, `COKUYO_KEY`.
+
+```sh
+python examples/watch.py /north/line1/temperature
+python examples/write.py /north/pump1/speed 1200
+python examples/count.py /north/line1/boxes
+```
+
+## License
+
+MIT; see [LICENSE](https://github.com/Cokuyo/cokuyo-python/blob/main/LICENSE).

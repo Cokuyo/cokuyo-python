@@ -1,0 +1,66 @@
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+[project]
+name = "cokuyo"
+description = "Client of the Cokuyo SCADA platform: follow, read and write the variables of a plant."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["cokuyo", "scada", "industrial", "automation", "iot"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Manufacturing",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
+# The version is the one in Cargo.toml.
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/Cokuyo/cokuyo-python"
+Changelog = "https://github.com/Cokuyo/cokuyo-python/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+test = ["aiohttp>=3.14", "grpcio-tools>=1.86", "pytest>=9.2"]
+lint = ["mypy>=2.5", "ruff>=0.17.8"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "cokuyo._native"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+extend-exclude = ["proto"]
+src = ["python", "tests"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812", # The formatter does it.
+    "CPY",    # The license is in LICENSE.
+    "D107",   # What a class needs is in the doc of the class.
+    "D203",
+    "D213",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ANN", "D", "INP001", "PLR2004", "S101", "S105", "S106", "S107", "SLF001"]
+"examples/*" = ["INP001", "T201"]
+
+[tool.mypy]
+strict = true
+files = ["python", "examples"]
+
+# It is compiled, and `_client.py` gives its types to what comes from it.
+[[tool.mypy.overrides]]
+module = "cokuyo._native"
+ignore_missing_imports = true
