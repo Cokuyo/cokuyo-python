@@ -47,11 +47,12 @@ jobs:
           - name: Windows on x86-64
             os: windows-latest
             target: x86_64-pc-windows-msvc
+          # GitHub often has no Mac with Apple silicon free, so one with Intel builds it.
           - name: macOS on Apple silicon
-            os: macos-latest
+            os: macos-26-intel
             target: aarch64-apple-darwin
           - name: macOS on Intel
-            os: macos-latest
+            os: macos-26-intel
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
@@ -69,9 +70,9 @@ jobs:
           manylinux: "2_28"
           args: --release --locked --out dist
 
-      # Apple silicon runs what is for Intel only with a Python for Intel.
+      # A Mac with Intel does not run what is for Apple silicon.
       - name: Test what was built
-        if: matrix.target != 'x86_64-apple-darwin'
+        if: matrix.target != 'aarch64-apple-darwin'
         run: |
           python -m pip install --upgrade pip
           python -m pip install --group test
