@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -68,6 +69,7 @@ def test_a_process_that_is_forked_connects_again(plant):
         import os
         line = plant.follow(1)
         next(line)
+        others = [plant.follow_every(1), cokuyo.connect({plant.address!r}, token="t")]
         child = os.fork()
         if child == 0:
             for wait in (line.next, lambda: plant.read(1)):
@@ -77,6 +79,7 @@ def test_a_process_that_is_forked_connects_again(plant):
                     print(error, flush=True)
             line.close()
             plant.close()
+            others.clear()
             with cokuyo.connect({plant.address!r}, token="t") as plant:
                 print(plant.read(1).value.data, flush=True)
             os._exit(0)
@@ -92,11 +95,24 @@ def test_a_process_that_is_forked_connects_again(plant):
 
 def test_a_program_ends_while_it_follows(plant):
     code = textwrap.dedent("""
+        import atexit
         import threading
+
+        def follow():
+            for news in line:
+                pass
+
+        atexit.register(lambda: print(plant.read(1).name))
         line = plant.follow_every(1)
-        threading.Thread(target=lambda: list(line), daemon=True).start()
-        plant.read(1)
+        for _ in range(8):
+            threading.Thread(target=follow, daemon=True).start()
         print("end")
     """)
-    done = run(plant, code)
-    assert (done.returncode, done.stdout, done.stderr) == (0, "end\n", "")
+    with ThreadPoolExecutor(4) as programs:
+        ended = [programs.submit(run, plant, code) for _ in range(12)]
+        while not all(one.done() for one in ended):
+            plant.set(1, 11)
+    for one in ended:
+        done = one.result()
+        assert (done.returncode, done.stderr) == (0, "")
+        assert done.stdout == "end\n1\n"

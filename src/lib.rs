@@ -3,6 +3,7 @@
 
 mod client;
 mod convert;
+mod ending;
 mod errors;
 mod follow;
 mod logs;
@@ -21,6 +22,9 @@ mod _native {
 
     #[pymodule_init]
     fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        let end = wrap_pyfunction!(crate::ending::end, module)?;
+        let atexit = module.py().import("atexit")?;
+        atexit.call_method1("register", (end,))?;
         module.add("__version__", env!("CARGO_PKG_VERSION"))
     }
 }

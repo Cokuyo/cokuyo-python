@@ -9,6 +9,7 @@ use tokio::sync::{Mutex, watch};
 use tokio::time::timeout;
 
 use crate::convert::{every_news, news};
+use crate::ending::detached;
 use crate::errors::error;
 use crate::runtime::{Engine, seconds};
 
@@ -71,7 +72,12 @@ impl<F: Follows> Followed<F> {
     }
 
     /// The next news, or `None` when it is closed or there are none in time.
-    fn next(&self, py: Python<'_>, wait: Option<f64>) -> PyResult<Option<F::News>> {
+    fn next<T>(
+        &self,
+        py: Python<'_>,
+        wait: Option<f64>,
+        then: impl FnOnce(F::News) -> PyResult<T>,
+    ) -> PyResult<Option<T>> {
         let wait = wait.map(|wait| seconds(py, wait)).transpose()?;
         let mut closed = self.closed.subscribe();
         let news = async {
@@ -87,18 +93,26 @@ impl<F: Follows> Followed<F> {
                 None => news.await,
             }
         };
-        let news = self.engine.wait(py, news)?;
-        news.map_err(|why| error(py, &why))
+        self.engine.wait(py, news, |news| {
+            let news = news.map_err(|why| error(py, &why))?;
+            news.map(then).transpose()
+        })
     }
 }
 
 impl<F: Follows> Close for Followed<F> {
     fn close(&self) {
-        self.closed.send_replace(true);
         // In a process that was forked, whoever has the lock is not there.
         if self.engine.is_here() {
+            self.closed.send_replace(true);
             self.following.blocking_lock().take();
         }
+    }
+}
+
+impl<F> Drop for Followed<F> {
+    fn drop(&mut self) {
+        self.engine.drop(self.following.get_mut().take());
     }
 }
 
@@ -112,8 +126,7 @@ impl NativeFollowing {
         py: Python<'py>,
         timeout: Option<f64>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let next = self.0.next(py, timeout)?;
-        next.map(|next| news(py, next)).transpose()
+        self.0.next(py, timeout, |next| news(py, next))
     }
 
     fn is_closed(&self) -> bool {
@@ -121,7 +134,7 @@ impl NativeFollowing {
     }
 
     fn close(&self, py: Python<'_>) {
-        py.detach(|| self.0.close());
+        detached(py, || self.0.close());
     }
 }
 
@@ -139,12 +152,11 @@ impl NativeFollowingEvery {
         py: Python<'py>,
         timeout: Option<f64>,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let Some((next, last_seq)) = self.followed.next(py, timeout)? else {
-            return Ok(None);
-        };
-        let next = every_news(py, next)?;
-        self.last_seq.store(last_seq, Ordering::Release);
-        Ok(Some(next))
+        self.followed.next(py, timeout, |(next, last_seq)| {
+            let next = every_news(py, next)?;
+            self.last_seq.store(last_seq, Ordering::Release);
+            Ok(next)
+        })
     }
 
     fn last_seq(&self) -> u64 {
@@ -156,6 +168,6 @@ impl NativeFollowingEvery {
     }
 
     fn close(&self, py: Python<'_>) {
-        py.detach(|| self.followed.close());
+        detached(py, || self.followed.close());
     }
 }

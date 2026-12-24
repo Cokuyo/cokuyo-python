@@ -113,7 +113,9 @@ class Plant:
             )
         self.log.append(batch)
         for line in list(self.lines):
-            await line.tell(len(self.log), batch)
+            # It may have just left.
+            with contextlib.suppress(ConnectionResetError):
+                await line.tell(len(self.log), batch)
         return len(self.log)
 
     # What it answers.

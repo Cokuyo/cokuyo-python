@@ -8,6 +8,7 @@ use cokuyo::{Client, Connection, Login};
 use pyo3::prelude::*;
 
 use crate::convert::{Name, NewData, reading, stored};
+use crate::ending::detached;
 use crate::errors::{closed, error, exception, invalid, refused_variables};
 use crate::follow::{Close, Followed, Follows, NativeFollowing, NativeFollowingEvery};
 use crate::runtime::{Engine, seconds};
@@ -34,12 +35,13 @@ pub(crate) fn connect(
     if let Some(key) = key {
         builder = builder.trust_key(key.parse().map_err(|why| error(py, &why))?);
     }
-    let engine = Engine::of_this_process()?;
-    let client = engine.wait(py, builder.connect(login))?;
-    Ok(NativeClient {
-        engine,
-        client: Mutex::new(Some(client.map_err(|why| error(py, &why))?)),
-        followed: Mutex::default(),
+    let engine = Engine::of_this_process(py)?;
+    engine.wait(py, builder.connect(login), |client| {
+        Ok(NativeClient {
+            engine,
+            client: Mutex::new(Some(client.map_err(|why| error(py, &why))?)),
+            followed: Mutex::default(),
+        })
     })
 }
 
@@ -70,6 +72,16 @@ impl NativeClient {
     }
 }
 
+impl Drop for NativeClient {
+    fn drop(&mut self) {
+        let client = self
+            .client
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.engine.drop(client.take());
+    }
+}
+
 fn names(variables: Vec<Name>) -> Vec<cokuyo::VariableRef> {
     variables.into_iter().map(|Name(name)| name).collect()
 }
@@ -88,25 +100,26 @@ impl NativeClient {
         if let Some(patience) = give_up_after {
             read = read.give_up_after(seconds(py, patience)?);
         }
-        let answers = self.engine.wait(py, read.into_future())?;
-        let answers = answers.map_err(|why| error(py, &why))?;
-        let mut readings = Vec::with_capacity(answers.len());
-        let mut refused = Vec::new();
-        for (variable, answer) in variables.iter().zip(answers) {
-            match answer {
-                Ok(answer) => readings.push(reading(py, variable, answer)?),
-                Err(error) => refused.push((variable.clone(), error)),
+        self.engine.wait(py, read.into_future(), |answers| {
+            let answers = answers.map_err(|why| error(py, &why))?;
+            let mut readings = Vec::with_capacity(answers.len());
+            let mut refused = Vec::new();
+            for (variable, answer) in variables.iter().zip(answers) {
+                match answer {
+                    Ok(answer) => readings.push(reading(py, variable, answer)?),
+                    Err(error) => refused.push((variable.clone(), error)),
+                }
             }
-        }
-        if let Some((first, why)) = refused.first() {
-            let text = match refused.len() {
-                1 => format!("a variable cannot be read: {first}: {why}"),
-                count => format!("{count} variables cannot be read: {first}: {why}"),
-            };
-            let error = refused_variables(py, text, &refused)?;
-            return Err(PyErr::from_value(error));
-        }
-        Ok(readings)
+            if let Some((first, why)) = refused.first() {
+                let text = match refused.len() {
+                    1 => format!("a variable cannot be read: {first}: {why}"),
+                    count => format!("{count} variables cannot be read: {first}: {why}"),
+                };
+                let error = refused_variables(py, text, &refused)?;
+                return Err(PyErr::from_value(error));
+            }
+            Ok(readings)
+        })
     }
 
     fn write<'py>(
@@ -133,8 +146,9 @@ impl NativeClient {
         if let Some(patience) = give_up_after {
             write = write.give_up_after(seconds(py, patience)?);
         }
-        let done = self.engine.wait(py, write.into_future())?;
-        stored(py, done.map_err(|why| error(py, &why))?)
+        self.engine.wait(py, write.into_future(), |done| {
+            stored(py, done.map_err(|why| error(py, &why))?)
+        })
     }
 
     fn follow(
@@ -152,9 +166,10 @@ impl NativeClient {
         if let Some(patience) = give_up_after {
             follow = follow.give_up_after(seconds(py, patience)?);
         }
-        let following = self.engine.wait(py, follow.into_future())?;
-        let following = following.map_err(|why| error(py, &why))?;
-        Ok(NativeFollowing(self.followed(following)))
+        self.engine.wait(py, follow.into_future(), |following| {
+            let following = following.map_err(|why| error(py, &why))?;
+            Ok(NativeFollowing(self.followed(following)))
+        })
     }
 
     fn follow_every(
@@ -172,11 +187,12 @@ impl NativeClient {
         if let Some(patience) = give_up_after {
             follow = follow.give_up_after(seconds(py, patience)?);
         }
-        let following = self.engine.wait(py, follow.into_future())?;
-        let following = following.map_err(|why| error(py, &why))?;
-        Ok(NativeFollowingEvery {
-            last_seq: AtomicU64::new(following.last_seq()),
-            followed: self.followed(following),
+        self.engine.wait(py, follow.into_future(), |following| {
+            let following = following.map_err(|why| error(py, &why))?;
+            Ok(NativeFollowingEvery {
+                last_seq: AtomicU64::new(following.last_seq()),
+                followed: self.followed(following),
+            })
         })
     }
 
@@ -193,15 +209,21 @@ impl NativeClient {
 
     fn log_out(&self, py: Python<'_>) -> PyResult<()> {
         let client = self.client(py)?;
-        let done = self.engine.wait(py, client.log_out())?;
-        done.map_err(|why| error(py, &why))
+        self.engine.wait(py, client.log_out(), |done| {
+            done.map_err(|why| error(py, &why))
+        })
     }
 
     fn close(&self, py: Python<'_>) {
-        *self.client.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        let client = self
+            .client
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.engine.drop(client);
         let mut followed = self.followed.lock().unwrap_or_else(PoisonError::into_inner);
         let followed = std::mem::take(&mut *followed);
-        py.detach(|| {
+        detached(py, || {
             for one in followed.iter().filter_map(Weak::upgrade) {
                 one.close();
             }

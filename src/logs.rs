@@ -10,6 +10,8 @@ use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
+use crate::ending::Back;
+
 struct Record {
     level: u8,
     text: String,
@@ -20,28 +22,37 @@ struct Record {
 static RECORDS: Mutex<Option<Sender<Record>>> = Mutex::new(None);
 
 /// Begins to log in this process.
-pub(crate) fn start() -> PyResult<()> {
+pub(crate) fn start(py: Python<'_>) -> PyResult<()> {
+    // Not in the thread: Python fails when `logging` is imported during a fork.
+    let logger = py
+        .import("logging")?
+        .call_method1("getLogger", ("cokuyo",))?;
+    let logger = logger.unbind();
     let (sender, records) = channel();
     std::thread::Builder::new()
         .name("cokuyo-logs".to_owned())
-        .spawn(move || tell(&records))?;
+        .spawn(move || tell(&records, &logger))?;
     let mut current = RECORDS.lock().unwrap_or_else(PoisonError::into_inner);
-    if current.replace(sender).is_none() {
-        let subscriber = tracing_subscriber::registry().with(ToPython);
-        tracing::subscriber::set_global_default(subscriber)
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    match current.replace(sender) {
+        // It is of the process that this one forked, whose thread is not here.
+        Some(before) => std::mem::forget(before),
+        None => {
+            let subscriber = tracing_subscriber::registry().with(ToPython);
+            tracing::subscriber::set_global_default(subscriber)
+                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        }
     }
     Ok(())
 }
 
 /// Gives each record to Python, until Python ends.
-fn tell(records: &Receiver<Record>) {
+fn tell(records: &Receiver<Record>, logger: &Py<PyAny>) {
     for Record { level, text } in records {
+        let Some(_back) = Back::new() else {
+            return;
+        };
         let told = Python::try_attach(|py| {
-            let told = py
-                .import("logging")
-                .and_then(|logging| logging.call_method1("getLogger", ("cokuyo",)))
-                .and_then(|logger| logger.call_method1("log", (level, "%s", text)));
+            let told = logger.call_method1(py, "log", (level, "%s", text));
             if let Err(error) = told {
                 error.write_unraisable(py, None);
             }

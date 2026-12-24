@@ -13,6 +13,7 @@ python/cokuyo/       what programs use, with its types and its documentation
   _errors.py         the exceptions
 src/                 cokuyo._native, the private part in Rust
   runtime.rs         waiting from Python for what the Rust SDK does
+  ending.rs          what waits when Python ends
   convert.rs         values and news, from Rust to the classes of _values.py
   errors.rs          errors, from Rust to the classes of _errors.py
   logs.rs            the logs of the Rust SDK, to the logging of Python
@@ -29,6 +30,8 @@ examples/            programs that connect to a real server
   declared in `python/cokuyo`, once.
 - Nothing waits with Python locked, and Ctrl+C ends every wait: use `Engine::wait`.
 - A thread of the Rust SDK never waits for Python.
+- A thread goes back to Python only through `Back`, and a process that was forked never
+  drops what its parent had: use `Engine::drop`. Otherwise the process crashes.
 - No `unwrap`, `expect` or `panic!`, and no silent errors.
 - Tokens and passwords are never logged or shown.
 - Generated code is never committed.

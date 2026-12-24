@@ -2,6 +2,7 @@
 
 import pickle
 import signal
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -45,9 +46,12 @@ def test_quality(plant, client):
 
 
 def test_times_that_python_does_not_have(plant, client):
-    for micros, year in ((2**62, 9999), (-(2**62), 1)):
-        plant.values[1].source_time_us = micros
-        assert client.read(1).value.time.year == year
+    ten_thousand_years = 10_000 * 366 * 24 * 60 * 60 * 1_000_000
+    plant.values[1].source_time_us = ten_thousand_years
+    assert client.read(1).value.time.year == 9999
+    # Windows has no times before 1601, and the Rust SDK gives 1970 instead.
+    plant.values[1].source_time_us = -ten_thousand_years
+    assert client.read(1).value.time.year == (1970 if sys.platform == "win32" else 1)
 
 
 def test_says_which_cannot_be_read(client):
