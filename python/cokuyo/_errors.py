@@ -61,8 +61,19 @@ class VariablesError(Error):
         """Each of those variables, as the program named it, and why."""
 
 
+class AlarmsError(Error):
+    """The server refused what was asked of some alarms. That of the others is done."""
+
+    def __init__(self, text: str, refused: tuple[tuple[int, ServerError], ...]) -> None:
+        super().__init__(text, refused)
+        self.refused = refused
+        """The id of each of those alarms, and why."""
+
+
 class WriteUnknownError(Error):
-    """What was written or published had no answer in time: it may be done or not.
+    """What was asked had no answer in time: it may be done or not.
+
+    It is something that was written, published or asked of some alarms.
 
     Look at the variable, or at the machine, before writing again.
     """

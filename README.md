@@ -67,6 +67,7 @@ every 30 seconds.
 - **What is followed** goes on. Meanwhile each value is marked as not current. `follow`
   then gives what each variable has now, and `follow_every` gives the changes that were
   missed, in order and only once.
+- **The alarms** go on too, and only what is different after the cut is told.
 - **A write without an answer** is sent again for 10 seconds, or for as long as the
   program says, up to 10 minutes. The server knows it by its number, so it is never done
   twice. After that it is a `WriteUnknownError`: it may be done or not.
@@ -81,6 +82,32 @@ To go on after a restart of the program, keep `last_seq` with your own data and 
 
 What happens with the connection goes to the logger `cokuyo` of
 [`logging`](https://docs.python.org/3/library/logging.html).
+
+## The alarms
+
+```python
+alarms = plant.follow_alarms("/north", min_priority="high")
+for news in alarms:
+    print(
+        len(alarms.list), "need attention", "" if news.is_current else "(no connection)"
+    )
+    for alarm in news.changed:
+        print(alarm.priority, alarm.message)
+```
+
+The first news have the whole list, and the next ones what changes. `list` has all of them,
+the most urgent first. Those that are shelved or out of service come only with
+`with_hidden=True`.
+
+```python
+plant.acknowledge(alarm, comment="On my way")
+plant.shelve(alarm, timedelta(hours=1), "Cleaning the sensor")
+```
+
+An acknowledgement is of what the person saw: if the alarm became active again after that,
+it is refused with `"CONFLICT"`. An `AlarmsError` says which alarms were refused and why;
+the others are done. `unshelve`, `take_out_of_service` and `put_back_in_service` do the
+rest.
 
 ## The history
 
@@ -149,6 +176,7 @@ They read the address, the token and the fingerprint of the key from `COKUYO_ADD
 python examples/watch.py /north/line1/temperature
 python examples/write.py /north/pump1/speed 1200
 python examples/count.py /north/line1/boxes
+python examples/alarms.py /north
 ```
 
 `driver.py` is a simulated oven, whose token is that of an External driver with

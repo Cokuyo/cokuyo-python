@@ -203,7 +203,10 @@ fn quality(
     Ok((quality, reason))
 }
 
-fn value<'py>(py: Python<'py>, value: Option<Value>) -> PyResult<Option<Bound<'py, PyAny>>> {
+pub(crate) fn value<'py>(
+    py: Python<'py>,
+    value: Option<Value>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     let Some(value) = value else {
         return Ok(None);
     };

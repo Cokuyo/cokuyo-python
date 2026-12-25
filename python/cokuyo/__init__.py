@@ -17,21 +17,35 @@ connects again, follows the same variables and catches up.
 - `Client.history` gives what they had in the past, for a chart or a report.
 - `Client.events` searches what happened: alarms, what the server did, and who changed
   what.
+- `Client.follow_alarms` gives the alarms that need attention, and `Client.acknowledge`
+  says that somebody takes care of them.
 
 A program that reads a machine or a system by itself and gives its values to Cokuyo is a
 `Driver` instead, which comes from `connect_driver`.
 """
 
+from cokuyo._alarms import (
+    ActiveAlarm,
+    Alarm,
+    AlarmAcknowledgement,
+    AlarmActivation,
+    AlarmNews,
+    AlarmOutOfService,
+    AlarmShelving,
+    SeenAlarm,
+)
 from cokuyo._client import (
     Client,
     Commands,
     Driver,
     Following,
+    FollowingAlarms,
     FollowingEvery,
     connect,
     connect_driver,
 )
 from cokuyo._errors import (
+    AlarmsError,
     ClosedError,
     Error,
     InvalidError,
@@ -89,7 +103,15 @@ from cokuyo._values import (
 )
 
 __all__ = [
+    "ActiveAlarm",
+    "Alarm",
+    "AlarmAcknowledgement",
+    "AlarmActivation",
+    "AlarmNews",
+    "AlarmOutOfService",
     "AlarmPriority",
+    "AlarmShelving",
+    "AlarmsError",
     "Batch",
     "ChainProblem",
     "Change",
@@ -111,6 +133,7 @@ __all__ = [
     "EventPages",
     "EveryNews",
     "Following",
+    "FollowingAlarms",
     "FollowingEvery",
     "Gap",
     "HistoryFile",
@@ -130,6 +153,7 @@ __all__ = [
     "Quality",
     "Reading",
     "ReplacedError",
+    "SeenAlarm",
     "ServerError",
     "SessionEndedError",
     "Start",
