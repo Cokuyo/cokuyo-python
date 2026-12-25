@@ -2,17 +2,16 @@
 
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{Duration, UNIX_EPOCH};
 
-use cokuyo::{Client, Connection, History, HistoryFormat, Login};
+use cokuyo::{Client, ClientBuilder, Connection, Driver, History, HistoryFormat, Login, Publish};
 use pyo3::prelude::*;
 
-use crate::convert::{Name, NewData, past, reading, stored};
+use crate::convert::{Name, NewData, NewQuality, moment, past, reading, stored};
 use crate::ending::detached;
 use crate::errors::{closed, error, exception, invalid, refused_variables};
 use crate::follow::{
-    Close, Followed, Follows, NativeFollowing, NativeFollowingEvery, NativeHistoryFile,
-    NativeHistoryValues,
+    Close, Followed, Follows, NativeCommands, NativeFollowing, NativeFollowingEvery,
+    NativeHistoryFile, NativeHistoryValues,
 };
 use crate::runtime::{Engine, seconds};
 
@@ -31,6 +30,37 @@ pub(crate) fn connect(
         (None, Some(email), Some(password)) => Login::password(email, password),
         _ => return Err(invalid(py, "it is not a way to log in")),
     };
+    let builder = builder(py, address, authorities, key)?;
+    let engine = Engine::of_this_process(py)?;
+    engine.wait(py, builder.connect(login), |client| {
+        let client = client.map_err(|why| error(py, &why))?;
+        Ok(NativeClient::new(engine, client, None))
+    })
+}
+
+#[pyfunction]
+pub(crate) fn connect_driver(
+    py: Python<'_>,
+    address: String,
+    token: String,
+    authorities: Option<Vec<u8>>,
+    key: Option<&str>,
+) -> PyResult<NativeClient> {
+    let builder = builder(py, address, authorities, key)?;
+    let engine = Engine::of_this_process(py)?;
+    engine.wait(py, builder.connect_driver(token), |driver| {
+        let driver = driver.map_err(|why| error(py, &why))?;
+        let client = driver.client().clone();
+        Ok(NativeClient::new(engine, client, Some(driver)))
+    })
+}
+
+fn builder(
+    py: Python<'_>,
+    address: String,
+    authorities: Option<Vec<u8>>,
+    key: Option<&str>,
+) -> PyResult<ClientBuilder> {
     let mut builder = Client::builder(address);
     if let Some(pem) = authorities {
         builder = builder.trust_authorities(pem);
@@ -38,31 +68,68 @@ pub(crate) fn connect(
     if let Some(key) = key {
         builder = builder.trust_key(key.parse().map_err(|why| error(py, &why))?);
     }
-    let engine = Engine::of_this_process(py)?;
-    engine.wait(py, builder.connect(login), |client| {
-        Ok(NativeClient {
-            engine,
-            client: Mutex::new(Some(client.map_err(|why| error(py, &why))?)),
-            followed: Mutex::default(),
-        })
-    })
+    Ok(builder)
+}
+
+/// A client, which is of a driver or of an account.
+#[derive(Clone)]
+struct Connected {
+    client: Client,
+    driver: Option<Driver>,
 }
 
 #[pyclass(frozen, module = "cokuyo._native")]
 pub(crate) struct NativeClient {
     engine: &'static Engine,
     /// `None` once it is closed.
-    client: Mutex<Option<Client>>,
+    connected: Mutex<Option<Connected>>,
     /// What it follows, to close it with the client.
     followed: Mutex<Vec<Weak<dyn Close>>>,
 }
 
 impl NativeClient {
-    fn client(&self, py: Python<'_>) -> PyResult<Client> {
-        let client = self.client.lock().unwrap_or_else(PoisonError::into_inner);
-        client
+    fn new(engine: &'static Engine, client: Client, driver: Option<Driver>) -> Self {
+        Self {
+            engine,
+            connected: Mutex::new(Some(Connected { client, driver })),
+            followed: Mutex::default(),
+        }
+    }
+
+    fn connected(&self, py: Python<'_>) -> PyResult<Connected> {
+        let connected = self.connected.lock();
+        let connected = connected.unwrap_or_else(PoisonError::into_inner);
+        connected
             .clone()
             .ok_or_else(|| closed(py, "the client is closed"))
+    }
+
+    fn client(&self, py: Python<'_>) -> PyResult<Client> {
+        Ok(self.connected(py)?.client)
+    }
+
+    fn driver(&self, py: Python<'_>) -> PyResult<Driver> {
+        let driver = self.connected(py)?.driver;
+        driver.ok_or_else(|| invalid(py, "it is not a driver"))
+    }
+
+    /// Publishes something, and waits until it is stored.
+    fn wait_for(
+        &self,
+        py: Python<'_>,
+        mut publish: Publish<'_>,
+        time_us: Option<i64>,
+        give_up_after: Option<f64>,
+    ) -> PyResult<()> {
+        if let Some(micros) = time_us {
+            publish = publish.at(moment(py, micros)?);
+        }
+        if let Some(patience) = give_up_after {
+            publish = publish.give_up_after(seconds(py, patience)?);
+        }
+        self.engine.wait(py, publish.into_future(), |done| {
+            done.map_err(|why| error(py, &why))
+        })
     }
 
     fn followed<F: Follows>(&self, following: F) -> Arc<Followed<F>> {
@@ -77,11 +144,11 @@ impl NativeClient {
 
 impl Drop for NativeClient {
     fn drop(&mut self) {
-        let client = self
-            .client
+        let connected = self
+            .connected
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
-        self.engine.drop(client.take());
+        self.engine.drop(connected.take());
     }
 }
 
@@ -155,13 +222,7 @@ impl NativeClient {
             .map(|(Name(variable), NewData(data))| (variable, data));
         let mut write = client.write_all(values);
         if let Some(micros) = time_us {
-            let distance = Duration::from_micros(micros.unsigned_abs());
-            let time = if micros < 0 {
-                UNIX_EPOCH.checked_sub(distance)
-            } else {
-                UNIX_EPOCH.checked_add(distance)
-            };
-            write = write.at(time.ok_or_else(|| invalid(py, "the time is too far"))?);
+            write = write.at(moment(py, micros)?);
         }
         if let Some(patience) = give_up_after {
             write = write.give_up_after(seconds(py, patience)?);
@@ -280,6 +341,59 @@ impl NativeClient {
         })
     }
 
+    fn publish(
+        &self,
+        py: Python<'_>,
+        values: Vec<(Name, NewData)>,
+        quality: NewQuality,
+        is_late: bool,
+        time_us: Option<i64>,
+        give_up_after: Option<f64>,
+    ) -> PyResult<()> {
+        let driver = self.driver(py)?;
+        let values = values
+            .into_iter()
+            .map(|(Name(variable), NewData(data))| (variable, data));
+        let mut publish = driver.publish_all(values).quality(quality.0);
+        if is_late {
+            publish = publish.late();
+        }
+        self.wait_for(py, publish, time_us, give_up_after)
+    }
+
+    fn set_quality(
+        &self,
+        py: Python<'_>,
+        variables: Vec<Name>,
+        quality: NewQuality,
+        time_us: Option<i64>,
+        give_up_after: Option<f64>,
+    ) -> PyResult<()> {
+        let driver = self.driver(py)?;
+        let publish = driver.set_quality(names(variables), quality.0);
+        self.wait_for(py, publish, time_us, give_up_after)
+    }
+
+    fn commands(
+        &self,
+        py: Python<'_>,
+        variables: Vec<Name>,
+        give_up_after: Option<f64>,
+    ) -> PyResult<NativeCommands> {
+        let driver = self.driver(py)?;
+        let mut commands = driver.commands(names(variables));
+        if let Some(patience) = give_up_after {
+            commands = commands.give_up_after(seconds(py, patience)?);
+        }
+        self.engine.wait(py, commands.into_future(), |commands| {
+            let commands = commands.map_err(|why| error(py, &why))?;
+            Ok(NativeCommands {
+                engine: self.engine,
+                followed: self.followed(commands),
+            })
+        })
+    }
+
     fn connection<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let (state, why) = match self.client(py)?.connection() {
             Connection::Connecting => ("connecting", None),
@@ -299,12 +413,12 @@ impl NativeClient {
     }
 
     fn close(&self, py: Python<'_>) {
-        let client = self
-            .client
+        let connected = self
+            .connected
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        self.engine.drop(client);
+        self.engine.drop(connected);
         let mut followed = self.followed.lock().unwrap_or_else(PoisonError::into_inner);
         let followed = std::mem::take(&mut *followed);
         detached(py, || {

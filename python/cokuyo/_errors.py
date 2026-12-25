@@ -62,7 +62,7 @@ class VariablesError(Error):
 
 
 class WriteUnknownError(Error):
-    """The write was sent, and no answer came in time: it may be done or not.
+    """What was written or published had no answer in time: it may be done or not.
 
     Look at the variable, or at the machine, before writing again.
     """
@@ -104,6 +104,14 @@ class InvalidError(Error, ValueError):
 
 class NotUnderstoodError(Error):
     """What answers is not a Cokuyo server, or is one that is too new."""
+
+
+class ReplacedError(Error):
+    """Another program connected with the token of the same External driver.
+
+    It takes one at a time. This one does not try again, or both would do it for
+    ever.
+    """
 
 
 class NothingLeftError(Error):

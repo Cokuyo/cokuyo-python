@@ -12,10 +12,12 @@ from cokuyo._errors import ClosedError, InvalidError
 from cokuyo._history import HistoryFile, HistoryValues, Moment, Past, moment
 from cokuyo._values import (
     EPOCH,
+    CommandNews,
     Connection,
     Data,
     EveryNews,
     News,
+    Quality,
     Reading,
     Stored,
     Variable,
@@ -81,19 +83,45 @@ def connect(  # noqa: PLR0913
     if (token is None) is not is_person or (email is None) is not (password is None):
         message = "give the token of a service account, or an email and its password"
         raise InvalidError(message)
+    pem = _trusted(authorities, key)
+    return Client(_native.connect(address, token, email, password, pem, key))
+
+
+def connect_driver(
+    address: str,
+    *,
+    token: str,
+    authorities: str | bytes | None = None,
+    key: str | None = None,
+) -> Driver:
+    """Connect the program of an External driver.
+
+    Args:
+        address: As in `connect`.
+        token: The token that creating the External driver gave.
+        authorities: As in `connect`.
+        key: As in `connect`.
+
+    Raises:
+        Error: When the server cannot be reached, is not trusted or refuses the
+            token. It is a `ServerError` with ``"UNAVAILABLE"`` while the driver is
+            disabled.
+
+    """
+    pem = _trusted(authorities, key)
+    return Driver(_native.connect_driver(address, token, pem, key))
+
+
+def _trusted(authorities: str | bytes | None, key: str | None) -> bytes | None:
+    """Give the authorities as the native part wants them."""
     if authorities is not None and key is not None:
         message = "give the authorities to trust or the key, not both"
         raise InvalidError(message)
-    if isinstance(authorities, str):
-        authorities = authorities.encode()
-    return Client(_native.connect(address, token, email, password, authorities, key))
+    return authorities.encode() if isinstance(authorities, str) else authorities
 
 
-class Client:
-    """An account at work in a server. It comes from `connect`.
-
-    Several threads may use it at once, and they share one connection.
-    """
+class _Connected:
+    """What a client and a driver have in common."""
 
     def __init__(self, native: Any) -> None:  # noqa: ANN401
         self._native = native
@@ -131,59 +159,6 @@ class Client:
         """
         readings: list[Reading] = self._native.read(_names(variables), give_up_after)
         return readings[0] if isinstance(variables, int | str) else readings
-
-    def write(
-        self,
-        variable: Variable,
-        value: Data,
-        *,
-        time: datetime | None = None,
-        give_up_after: float | None = None,
-    ) -> Stored:
-        """Write a value to a variable, and wait until it is stored.
-
-        If the connection is lost before the answer, the same write is sent again
-        for a while, and never done twice. A write that the server refused is not
-        sent again: another one may have followed it, and the old value would win.
-
-        Args:
-            variable: The variable.
-            value: Its new value.
-            time: When it was produced, with its time zone. It is the time of the
-                server unless it is given.
-            give_up_after: How many seconds to insist until the server answers: 10
-                unless it is given, and 600 at most.
-
-        Raises:
-            WriteUnknownError: When no answer came in time, so it may be done or
-                not.
-            Error: When it was not done.
-
-        """
-        return self.write_all(
-            [(variable, value)], time=time, give_up_after=give_up_after
-        )
-
-    def write_all(
-        self,
-        values: Mapping[Variable, Data]
-        | Mapping[str, Data]
-        | Mapping[int, Data]
-        | Iterable[tuple[Variable, Data]],
-        *,
-        time: datetime | None = None,
-        give_up_after: float | None = None,
-    ) -> Stored:
-        """Write several values at once: all of them, or none.
-
-        It is as `write`, with a dictionary of variables and values, or with pairs
-        of them.
-        """
-        time_us = None if time is None else _micros(time)
-        pairs = values.items() if isinstance(values, Mapping) else values
-        data = [(variable, _data(value)) for variable, value in pairs]
-        stored: Stored = self._native.write(data, time_us, give_up_after)
-        return stored
 
     def follow(
         self,
@@ -351,16 +326,6 @@ class Client:
         connection: Connection = self._native.connection()
         return connection
 
-    def log_out(self) -> None:
-        """End the session of a person at the server, and close the client.
-
-        Raises:
-            Error: When the server could not be told. The client goes on open.
-
-        """
-        self._native.log_out()
-        self.close()
-
     def close(self) -> None:
         """Close the client, and all that it follows. The session does not end."""
         self._native.close()
@@ -377,6 +342,205 @@ class Client:
     ) -> None:
         """Close the client."""
         self.close()
+
+
+class Client(_Connected):
+    """An account at work in a server. It comes from `connect`.
+
+    Several threads may use it at once, and they share one connection.
+    """
+
+    def write(
+        self,
+        variable: Variable,
+        value: Data,
+        *,
+        time: datetime | None = None,
+        give_up_after: float | None = None,
+    ) -> Stored:
+        """Write a value to a variable, and wait until it is stored.
+
+        If the connection is lost before the answer, the same write is sent again
+        for a while, and never done twice. A write that the server refused is not
+        sent again: another one may have followed it, and the old value would win.
+
+        Args:
+            variable: The variable.
+            value: Its new value.
+            time: When it was produced, with its time zone. It is the time of the
+                server unless it is given.
+            give_up_after: How many seconds to insist until the server answers: 10
+                unless it is given, and 600 at most.
+
+        Raises:
+            WriteUnknownError: When no answer came in time, so it may be done or
+                not.
+            Error: When it was not done.
+
+        """
+        return self.write_all(
+            [(variable, value)], time=time, give_up_after=give_up_after
+        )
+
+    def write_all(
+        self,
+        values: Mapping[Variable, Data]
+        | Mapping[str, Data]
+        | Mapping[int, Data]
+        | Iterable[tuple[Variable, Data]],
+        *,
+        time: datetime | None = None,
+        give_up_after: float | None = None,
+    ) -> Stored:
+        """Write several values at once: all of them, or none.
+
+        It is as `write`, with a dictionary of variables and values, or with pairs
+        of them.
+        """
+        time_us = None if time is None else _micros(time)
+        stored: Stored = self._native.write(_pairs(values), time_us, give_up_after)
+        return stored
+
+    def log_out(self) -> None:
+        """End the session of a person at the server, and close the client.
+
+        Raises:
+            Error: When the server could not be told. The client goes on open.
+
+        """
+        self._native.log_out()
+        self.close()
+
+
+class Driver(_Connected):
+    """The program of an External driver at work. It comes from `connect_driver`.
+
+    It gives Cokuyo the values that it reads from a machine or a system, and takes
+    there what people and other programs write. It uses only the variables in the
+    table of its driver. For the rest there is `Client`, with an account.
+
+    It stays connected until it is closed. While no program is connected, the
+    variables of the driver are marked as not trusted; when this one connects again,
+    it gives them back the quality they had. A driver has one program at a time:
+    another one with the same token replaces this one, which then gives
+    `ReplacedError`.
+
+    Several threads may use it at once, and they share one connection.
+    """
+
+    def publish(  # noqa: PLR0913
+        self,
+        variable: Variable,
+        value: Data,
+        *,
+        time: datetime | None = None,
+        quality: Quality = Quality.GOOD,
+        reason: str | None = None,
+        late: bool = False,
+        give_up_after: float | None = None,
+    ) -> None:
+        """Give a variable the value that its device has, and wait until it is stored.
+
+        If the connection is lost before the answer, it is sent again for a while, in
+        the same order, and never stored twice.
+
+        Args:
+            variable: The variable.
+            value: Its value.
+            time: When the device produced it, with its time zone. It is now unless
+                it is given.
+            quality: Whether it can be trusted.
+            reason: Why not, such as ``"COMMUNICATION_FAILURE"``, as `Value.reason`.
+            late: It is an old value, such as one that the program kept while there
+                was no connection. It only goes to the history, and what the variable
+                has now does not change.
+            give_up_after: How many seconds to insist until the server answers: 10
+                unless it is given.
+
+        Raises:
+            WriteUnknownError: When no answer came in time, so it may be stored or
+                not.
+            Error: When it is not stored.
+
+        """
+        self.publish_all(
+            [(variable, value)],
+            time=time,
+            quality=quality,
+            reason=reason,
+            late=late,
+            give_up_after=give_up_after,
+        )
+
+    def publish_all(  # noqa: PLR0913
+        self,
+        values: Mapping[Variable, Data]
+        | Mapping[str, Data]
+        | Mapping[int, Data]
+        | Iterable[tuple[Variable, Data]],
+        *,
+        time: datetime | None = None,
+        quality: Quality = Quality.GOOD,
+        reason: str | None = None,
+        late: bool = False,
+        give_up_after: float | None = None,
+    ) -> None:
+        """Give several values at once, in their order: all of them, or none.
+
+        It is as `publish`, with a dictionary of variables and values, or with pairs
+        of them: 10,000 at most. It is the fast way to give many.
+        """
+        self._native.publish(
+            _pairs(values),
+            (quality.value, reason),
+            late,
+            None if time is None else _micros(time),
+            give_up_after,
+        )
+
+    def set_quality(
+        self,
+        variables: Variable | Iterable[Variable],
+        quality: Quality,
+        *,
+        reason: str | None = None,
+        time: datetime | None = None,
+        give_up_after: float | None = None,
+    ) -> None:
+        """Change only the quality of some variables, which keep the data they have.
+
+        It is for when their device does not answer, and is as `publish` in the rest.
+        """
+        self._native.set_quality(
+            _names(variables),
+            (quality.value, reason),
+            None if time is None else _micros(time),
+            give_up_after,
+        )
+
+    def commands(
+        self,
+        variables: Variable | Iterable[Variable],
+        *,
+        give_up_after: float | None = None,
+    ) -> Commands:
+        """Take to the device the new values of some variables, whoever gives them.
+
+        While the program is away, whoever writes one of them is told at once that
+        the driver is not connected. The values that this driver gives do not come
+        back.
+
+        Args:
+            variables: One variable, or several: 10,000 at most.
+            give_up_after: How many seconds to insist on beginning, while there is
+                no connection: 10 unless it is given.
+
+        Raises:
+            VariablesError: When some of them cannot be taken. It says which.
+            Error: When it could not begin.
+
+        """
+        return Commands(self._native.commands(_names(variables), give_up_after))
 
 
 class _Followed(Generic[N]):
@@ -459,6 +623,24 @@ class FollowingEvery(_Followed[EveryNews]):
         """
         seq: int = self._native.last_seq()
         return seq
+
+
+class Commands(_Followed[CommandNews]):
+    """The new values for the device, in order. It comes from `Driver.commands`.
+
+    None is skipped or given twice. What somebody writes while the program is not
+    connected is refused, and never arrives late.
+    """
+
+
+def _pairs(
+    values: Mapping[Variable, Data]
+    | Mapping[str, Data]
+    | Mapping[int, Data]
+    | Iterable[tuple[Variable, Data]],
+) -> list[tuple[Variable, Data]]:
+    pairs = values.items() if isinstance(values, Mapping) else values
+    return [(variable, _data(value)) for variable, value in pairs]
 
 
 def _names(variables: Variable | Iterable[Variable]) -> list[Variable]:

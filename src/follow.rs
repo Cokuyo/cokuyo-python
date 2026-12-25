@@ -1,17 +1,20 @@
 //! What a program follows.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 
-use cokuyo::{Error, EveryNews, Following, FollowingEvery, HistoryFile, HistoryValues, News, Past};
+use cokuyo::{
+    Command, CommandNews, Error, EveryNews, Following, FollowingEvery, HistoryFile, HistoryValues,
+    News, Past, TakingCommands,
+};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use tokio::sync::{Mutex, watch};
 use tokio::time::timeout;
 
-use crate::convert::{every_news, news, past};
+use crate::convert::{command_news, every_news, news, past};
 use crate::ending::detached;
-use crate::errors::error;
+use crate::errors::{error, invalid};
 use crate::runtime::{Engine, seconds};
 
 /// What gives news, or parts, one after another.
@@ -53,6 +56,14 @@ impl Follows for HistoryFile {
     type News = Option<Vec<u8>>;
 
     async fn next(&mut self) -> Result<Self::News, Error> {
+        self.next().await
+    }
+}
+
+impl Follows for TakingCommands {
+    type News = CommandNews;
+
+    async fn next(&mut self) -> Result<CommandNews, Error> {
         self.next().await
     }
 }
@@ -234,5 +245,73 @@ impl NativeHistoryFile {
 
     fn close(&self, py: Python<'_>) {
         detached(py, || self.0.close());
+    }
+}
+
+#[pyclass(frozen, module = "cokuyo._native")]
+pub(crate) struct NativeCommands {
+    pub(crate) engine: &'static Engine,
+    pub(crate) followed: Arc<Followed<TakingCommands>>,
+}
+
+#[pymethods]
+impl NativeCommands {
+    fn next<'py>(
+        &self,
+        py: Python<'py>,
+        timeout: Option<f64>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let then = |next| command_news(py, self.engine, next);
+        self.followed.next(py, timeout, then)
+    }
+
+    fn is_closed(&self) -> bool {
+        self.followed.is_closed()
+    }
+
+    fn close(&self, py: Python<'_>) {
+        detached(py, || self.followed.close());
+    }
+}
+
+/// A command, until it is answered.
+#[pyclass(frozen, module = "cokuyo._native")]
+pub(crate) struct NativeCommand {
+    engine: &'static Engine,
+    command: std::sync::Mutex<Option<Command>>,
+}
+
+impl NativeCommand {
+    pub(crate) fn new(engine: &'static Engine, command: Command) -> Self {
+        Self {
+            engine,
+            command: std::sync::Mutex::new(Some(command)),
+        }
+    }
+}
+
+impl Drop for NativeCommand {
+    fn drop(&mut self) {
+        let command = self.command.get_mut();
+        let command = command.unwrap_or_else(PoisonError::into_inner);
+        self.engine.drop(command.take());
+    }
+}
+
+#[pymethods]
+impl NativeCommand {
+    /// The device took it, or did not for this reason.
+    fn answer(&self, py: Python<'_>, failure: Option<String>) -> PyResult<()> {
+        let command = self.command.lock();
+        let command = command.unwrap_or_else(PoisonError::into_inner).take();
+        let command = command.ok_or_else(|| invalid(py, "the command is answered already"))?;
+        let answer = async {
+            match failure {
+                None => command.applied().await,
+                Some(why) => command.failed(why).await,
+            }
+        };
+        self.engine
+            .wait(py, answer, |done| done.map_err(|why| error(py, &why)))
     }
 }

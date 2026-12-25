@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 if TYPE_CHECKING:
     from cokuyo._errors import Error, ServerError
@@ -155,6 +155,43 @@ class Gap:
 
 
 @dataclass(frozen=True, slots=True)
+class Command:
+    """A new value for the device, for `Driver.commands`.
+
+    Answer it with `applied` or `failed`, so that whoever wrote it knows.
+    """
+
+    name: Variable
+    """The variable, as the program named it."""
+    id: int
+    """Its id."""
+    value: Value
+    """The value."""
+    _native: Any = field(repr=False, compare=False)
+
+    def applied(self) -> None:
+        """Say that the device took it.
+
+        Raises:
+            Error: When the server could not be told in 10 seconds.
+
+        """
+        self._native.answer(None)
+
+    def failed(self, why: object) -> None:
+        """Say that the device did not take it.
+
+        Args:
+            why: The reason, such as an exception, which whoever wrote it sees.
+
+        Raises:
+            Error: When the server could not be told in 10 seconds.
+
+        """
+        self._native.answer(str(why))
+
+
+@dataclass(frozen=True, slots=True)
 class Connection:
     """How the live connection of a client is."""
 
@@ -170,3 +207,6 @@ News: TypeAlias = Update | Lost
 
 EveryNews: TypeAlias = Start | Batch | Gap | Lost
 """What `Client.follow_every` gives."""
+
+CommandNews: TypeAlias = Command | Lost
+"""What `Driver.commands` gives."""

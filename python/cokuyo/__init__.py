@@ -15,9 +15,20 @@ connects again, follows the same variables and catches up.
   copy need.
 - `Client.read` and `Client.write` do it once.
 - `Client.history` gives what they had in the past, for a chart or a report.
+
+A program that reads a machine or a system by itself and gives its values to Cokuyo is a
+`Driver` instead, which comes from `connect_driver`.
 """
 
-from cokuyo._client import Client, Following, FollowingEvery, connect
+from cokuyo._client import (
+    Client,
+    Commands,
+    Driver,
+    Following,
+    FollowingEvery,
+    connect,
+    connect_driver,
+)
 from cokuyo._errors import (
     ClosedError,
     Error,
@@ -26,6 +37,7 @@ from cokuyo._errors import (
     NotConnectedError,
     NothingLeftError,
     NotUnderstoodError,
+    ReplacedError,
     ServerError,
     SessionEndedError,
     UntrustedError,
@@ -45,6 +57,8 @@ from cokuyo._native import __version__
 from cokuyo._values import (
     Batch,
     Change,
+    Command,
+    CommandNews,
     Connection,
     Data,
     EveryNews,
@@ -65,8 +79,12 @@ __all__ = [
     "Change",
     "Client",
     "ClosedError",
+    "Command",
+    "CommandNews",
+    "Commands",
     "Connection",
     "Data",
+    "Driver",
     "Error",
     "EveryNews",
     "Following",
@@ -88,6 +106,7 @@ __all__ = [
     "Past",
     "Quality",
     "Reading",
+    "ReplacedError",
     "ServerError",
     "SessionEndedError",
     "Start",
@@ -100,4 +119,5 @@ __all__ = [
     "WriteUnknownError",
     "__version__",
     "connect",
+    "connect_driver",
 ]

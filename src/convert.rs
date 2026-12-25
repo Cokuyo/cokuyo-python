@@ -1,10 +1,10 @@
 //! Between the values of the SDK and those of `cokuyo._values`.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cokuyo::{
-    Batch, Change, Data, EveryNews, HistoryInterval, HistorySeries, News, Past, Quality, Reading,
-    Stored, Value, VariableRef,
+    Batch, Change, CommandNews, Data, EveryNews, HistoryInterval, HistorySeries, News, Past,
+    Quality, Reading, Reason, Stored, Value, VariableRef,
 };
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyTypeError;
@@ -12,12 +12,15 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple};
 
-use crate::errors::server_error;
+use crate::errors::{invalid, server_error};
+use crate::follow::NativeCommand;
+use crate::runtime::Engine;
 
 /// The classes, found only once, since a program may take many changes.
 struct Classes {
     batch: Py<PyAny>,
     change: Py<PyAny>,
+    command: Py<PyAny>,
     gap: Py<PyAny>,
     history_gap: Py<PyAny>,
     history_interval: Py<PyAny>,
@@ -49,6 +52,7 @@ fn classes(py: Python<'_>) -> PyResult<&'static Classes> {
         Ok(Classes {
             batch: class("Batch")?,
             change: class("Change")?,
+            command: class("Command")?,
             gap: class("Gap")?,
             history_gap: of_history("HistoryGap")?,
             history_interval: of_history("HistoryInterval")?,
@@ -106,6 +110,45 @@ impl<'py> FromPyObject<'_, 'py> for NewData {
             Data::Text(object.extract()?)
         }))
     }
+}
+
+/// The quality to publish: the text of a `Quality` and the name of its reason.
+pub(crate) struct NewQuality(pub(crate) Quality);
+
+impl<'py> FromPyObject<'_, 'py> for NewQuality {
+    type Error = PyErr;
+
+    fn extract(object: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        let (quality, reason): (String, Option<String>) = object.extract()?;
+        let py = object.py();
+        let reason = match reason {
+            None => None,
+            Some(name) => match Reason::from_str_name(&format!("REASON_{name}")) {
+                None | Some(Reason::Unspecified) => {
+                    return Err(invalid(py, &format!("there is no reason {name:?}")));
+                }
+                reason => reason,
+            },
+        };
+        match quality.as_str() {
+            "good" if reason.is_none() => Ok(Self(Quality::Good)),
+            "good" => Err(invalid(py, "a good quality needs no reason")),
+            "uncertain" => Ok(Self(Quality::Uncertain(reason))),
+            "bad" => Ok(Self(Quality::Bad(reason))),
+            _ => Err(invalid(py, &format!("{quality:?} is not a quality"))),
+        }
+    }
+}
+
+/// A time, from the microseconds since 1970.
+pub(crate) fn moment(py: Python<'_>, micros: i64) -> PyResult<SystemTime> {
+    let distance = Duration::from_micros(micros.unsigned_abs());
+    let time = if micros < 0 {
+        UNIX_EPOCH.checked_sub(distance)
+    } else {
+        UNIX_EPOCH.checked_add(distance)
+    };
+    time.ok_or_else(|| invalid(py, "the time is too far"))
 }
 
 pub(crate) fn name<'py>(py: Python<'py>, variable: &VariableRef) -> PyResult<Bound<'py, PyAny>> {
@@ -298,6 +341,23 @@ pub(crate) fn every_news(py: Python<'_>, news: EveryNews) -> PyResult<Bound<'_, 
         }
         EveryNews::Gap { through_seq, .. } => classes(py)?.gap.bind(py).call1((through_seq,)),
         EveryNews::Lost { name, error, .. } => lost(py, &name, &error),
+    }
+}
+
+pub(crate) fn command_news<'py>(
+    py: Python<'py>,
+    engine: &'static Engine,
+    news: CommandNews,
+) -> PyResult<Bound<'py, PyAny>> {
+    match news {
+        CommandNews::Command(command) => {
+            let value = value(py, Some(command.value.clone()))?;
+            let (name, id) = (name(py, &command.name)?, command.id);
+            let native = NativeCommand::new(engine, command);
+            let arguments = (name, id, value, native);
+            classes(py)?.command.bind(py).call1(arguments)
+        }
+        CommandNews::Lost { name, error, .. } => lost(py, &name, &error),
     }
 }
 
