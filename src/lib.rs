@@ -18,7 +18,9 @@ mod _native {
     #[pymodule_export]
     use crate::client::{NativeClient, connect};
     #[pymodule_export]
-    use crate::follow::{NativeFollowing, NativeFollowingEvery};
+    use crate::follow::{
+        NativeFollowing, NativeFollowingEvery, NativeHistoryFile, NativeHistoryValues,
+    };
 
     #[pymodule_init]
     fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {

@@ -3,17 +3,18 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cokuyo::{Error, EveryNews, Following, FollowingEvery, News};
+use cokuyo::{Error, EveryNews, Following, FollowingEvery, HistoryFile, HistoryValues, News, Past};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use tokio::sync::{Mutex, watch};
 use tokio::time::timeout;
 
-use crate::convert::{every_news, news};
+use crate::convert::{every_news, news, past};
 use crate::ending::detached;
 use crate::errors::error;
 use crate::runtime::{Engine, seconds};
 
-/// What gives news.
+/// What gives news, or parts, one after another.
 pub(crate) trait Follows: Send + 'static {
     type News: Send;
 
@@ -35,6 +36,24 @@ impl Follows for FollowingEvery {
     async fn next(&mut self) -> Result<Self::News, Error> {
         let news = self.next().await?;
         Ok((news, self.last_seq()))
+    }
+}
+
+impl Follows for HistoryValues {
+    /// `None` after the last page.
+    type News = Option<Past>;
+
+    async fn next(&mut self) -> Result<Self::News, Error> {
+        self.next().await
+    }
+}
+
+impl Follows for HistoryFile {
+    /// `None` at the end.
+    type News = Option<Vec<u8>>;
+
+    async fn next(&mut self) -> Result<Self::News, Error> {
+        self.next().await
     }
 }
 
@@ -169,5 +188,51 @@ impl NativeFollowingEvery {
 
     fn close(&self, py: Python<'_>) {
         detached(py, || self.followed.close());
+    }
+}
+
+/// `next` gives `None` at the end, and when it is closed.
+#[pyclass(frozen, module = "cokuyo._native")]
+pub(crate) struct NativeHistoryValues(pub(crate) Arc<Followed<HistoryValues>>);
+
+#[pymethods]
+impl NativeHistoryValues {
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let page = self
+            .0
+            .next(py, None, |page| page.map(|page| past(py, page)).transpose())?;
+        Ok(page.flatten())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    fn close(&self, py: Python<'_>) {
+        detached(py, || self.0.close());
+    }
+}
+
+/// As [`NativeHistoryValues`].
+#[pyclass(frozen, module = "cokuyo._native")]
+pub(crate) struct NativeHistoryFile(pub(crate) Arc<Followed<HistoryFile>>);
+
+#[pymethods]
+impl NativeHistoryFile {
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let part = self.0.next(
+            py,
+            None,
+            |part| Ok(part.map(|part| PyBytes::new(py, &part))),
+        )?;
+        Ok(part.flatten())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    fn close(&self, py: Python<'_>) {
+        detached(py, || self.0.close());
     }
 }
