@@ -128,6 +128,8 @@ dependencies = [
 [[package]]
 name = "cokuyo"
 version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffdc669ef4937de657e51b51551e171ecb7e1a10a166cecb57cdb56f30640395"
 dependencies = [
  "futures-util",
  "getrandom 0.4.4",
