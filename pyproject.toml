@@ -1,6 +1,6 @@
 [build-system]
-requires = ["maturin>=1.17,<2"]
-build-backend = "maturin"
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
 
 [project]
 name = "cokuyo"
@@ -15,11 +15,14 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Manufacturing",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Rust",
     "Topic :: Scientific/Engineering",
     "Typing :: Typed",
 ]
-# The version is the one in Cargo.toml.
+dependencies = [
+    "truststore>=0.10.5",
+    # The last one for Python 3.10 is 16.
+    "websockets>=16",
+]
 dynamic = ["version"]
 
 [project.urls]
@@ -27,19 +30,34 @@ Repository = "https://github.com/Cokuyo/cokuyo-python"
 Changelog = "https://github.com/Cokuyo/cokuyo-python/blob/main/CHANGELOG.md"
 
 [dependency-groups]
-test = ["aiohttp>=3.14", "grpcio-tools>=1.86", "pytest>=9.2"]
+test = ["aiohttp>=3.14", "grpcio-tools>=1.86", "pytest>=9.2", "trustme>=1.2"]
 lint = ["mypy>=2.5", "ruff>=0.17.8"]
 
-[tool.maturin]
-python-source = "python"
-module-name = "cokuyo._native"
+[tool.hatch.version]
+path = "python/cokuyo/_version.py"
+
+# It writes `cokuyo/_protocol.py`, which is not in the repository.
+[tool.hatch.build.hooks.custom]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/python",
+    "/proto/cokuyo",
+    "/proto/LICENSE",
+    "/CHANGELOG.md",
+    "/hatch_build.py",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/cokuyo"]
+artifacts = ["python/cokuyo/_protocol.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 88
-extend-exclude = ["proto"]
+extend-exclude = ["proto", "python/cokuyo/_protocol.py"]
 src = ["python", "tests"]
 
 [tool.ruff.lint]
@@ -53,14 +71,10 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["ANN", "D", "INP001", "PLR2004", "S101", "S105", "S106", "S107", "SLF001"]
+"tests/*" = ["ANN", "D", "INP001", "PLR2004", "S101", "S105", "S106", "S107", "S311", "SLF001"]
 "examples/*" = ["INP001", "T201"]
+"hatch_build.py" = ["D102"]
 
 [tool.mypy]
 strict = true
 files = ["python", "examples"]
-
-# It is compiled, and `_client.py` gives its types to what comes from it.
-[[tool.mypy.overrides]]
-module = "cokuyo._native"
-ignore_missing_imports = true

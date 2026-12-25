@@ -1,6 +1,4 @@
-/target
 /dist
 /.venv
+/python/cokuyo/_protocol.py
 __pycache__/
-*.so
-*.pyd

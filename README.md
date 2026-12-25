@@ -23,13 +23,12 @@ with cokuyo.connect("https://planta-norte", token=token) as plant:
                 print(name, "is no longer followed:", error)
 ```
 
-It is the [Rust SDK](https://github.com/Cokuyo/cokuyo-rust) with a Python face, so both
-do the same when the network fails. The administration of a plant (its tree, users and
-roles) is not in it yet. Until version 1.0, anything may change.
+It does the same as the SDKs of Cokuyo for other languages when the network fails. The
+administration of a plant (its tree, users and roles) is not in it yet. Until version 1.0,
+anything may change.
 
-It needs Python 3.10 or later. There are packages for Linux (x86-64 and ARM64, such as a
-Raspberry Pi with a system of 64 bits), Windows (x86-64) and macOS. Elsewhere, `pip`
-compiles it, which needs [Rust](https://rustup.rs) and a C compiler.
+It needs Python 3.10 or later, and nothing to compile: it is all Python, for any system and
+processor.
 
 ## A driver of your own
 

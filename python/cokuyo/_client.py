@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime, timedelta
 from numbers import Integral, Real
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
+from typing import TYPE_CHECKING, Generic, Literal, TypeVar, overload
 
-from cokuyo import _native
+from cokuyo import _protocol as wire
 from cokuyo._alarms import (
     ActiveAlarm,
     Alarm,
@@ -16,6 +16,8 @@ from cokuyo._alarms import (
     ids,
     seen,
 )
+from cokuyo._auth import Login
+from cokuyo._core import Core
 from cokuyo._errors import ClosedError, InvalidError
 from cokuyo._events import (
     AlarmPriority,
@@ -24,8 +26,11 @@ from cokuyo._events import (
     EventJournal,
     EventPages,
     Verified,
-    native_filter,
+    named,
+    priority_named,
+    search,
 )
+from cokuyo._feed import seconds
 from cokuyo._history import HistoryFile, HistoryValues, Moment, Past, moment
 from cokuyo._values import (
     EPOCH,
@@ -38,6 +43,7 @@ from cokuyo._values import (
     Reading,
     Stored,
     Variable,
+    write_quality,
 )
 
 if TYPE_CHECKING:
@@ -45,7 +51,13 @@ if TYPE_CHECKING:
 
     from typing_extensions import Self, Unpack
 
+    from cokuyo._alarm_list import AlarmList
+    from cokuyo._every import Every
+    from cokuyo._feed import Followed
+
 N = TypeVar("N")
+
+_LARGEST_ID = (1 << 64) - 1
 
 
 @overload
@@ -100,8 +112,8 @@ def connect(  # noqa: PLR0913
     if (token is None) is not is_person or (email is None) is not (password is None):
         message = "give the token of a service account, or an email and its password"
         raise InvalidError(message)
-    pem = _trusted(authorities, key)
-    return Client(_native.connect(address, token, email, password, pem, key))
+    login = Login(token=token, email=email or "", password=password or "")
+    return Client(Core(address, login, _trusted(authorities, key), key))
 
 
 def connect_driver(
@@ -125,12 +137,12 @@ def connect_driver(
             disabled.
 
     """
-    pem = _trusted(authorities, key)
-    return Driver(_native.connect_driver(address, token, pem, key))
+    login = Login(token=token, is_driver=True)
+    return Driver(Core(address, login, _trusted(authorities, key), key))
 
 
 def _trusted(authorities: str | bytes | None, key: str | None) -> bytes | None:
-    """Give the authorities as the native part wants them."""
+    """Give the authorities, unless the key is what says who the server is."""
     if authorities is not None and key is not None:
         message = "give the authorities to trust or the key, not both"
         raise InvalidError(message)
@@ -140,8 +152,8 @@ def _trusted(authorities: str | bytes | None, key: str | None) -> bytes | None:
 class _Connected:
     """What a client and a driver have in common."""
 
-    def __init__(self, native: Any) -> None:  # noqa: ANN401
-        self._native = native
+    def __init__(self, core: Core) -> None:
+        self._core = core
 
     @overload
     def read(  # type: ignore[overload-overlap]
@@ -174,7 +186,7 @@ class _Connected:
             Error: When none could be asked for.
 
         """
-        readings: list[Reading] = self._native.read(_names(variables), give_up_after)
+        readings = self._core.read(_names(variables), give_up_after)
         return readings[0] if isinstance(variables, int | str) else readings
 
     def follow(
@@ -201,9 +213,8 @@ class _Connected:
             Error: When it could not begin.
 
         """
-        return Following(
-            self._native.follow(_names(variables), interval, give_up_after)
-        )
+        followed = self._core.follow(_names(variables), interval, give_up_after)
+        return Following(self._core, followed)
 
     def follow_every(
         self,
@@ -231,9 +242,8 @@ class _Connected:
             Error: When it could not begin.
 
         """
-        return FollowingEvery(
-            self._native.follow_every(_names(variables), after, give_up_after)
-        )
+        followed = self._core.follow_every(_names(variables), after, give_up_after)
+        return FollowingEvery(self._core, followed)
 
     def history(  # noqa: PLR0913
         self,
@@ -273,10 +283,10 @@ class _Connected:
                 viewed, none is given.
 
         """
-        past: Past = self._native.history(
-            _names(variables), *_range(start, end), every, points, time_zone
-        )
-        return past
+        request = _past(variables, start, end, time_zone)
+        request.interval = every or ""
+        request.max_points = points or 0
+        return self._core.history(request)
 
     def history_values(
         self,
@@ -291,11 +301,7 @@ class _Connected:
         They come by days of UTC, and in each day by variables, so those of one
         variable are always in order. The rest is as in `history`.
         """
-        return HistoryValues(
-            self._native.history_values(
-                _names(variables), *_range(start, end), time_zone
-            )
-        )
+        return self._core.history_values(_past(variables, start, end, time_zone))
 
     def download_history(  # noqa: PLR0913
         self,
@@ -328,9 +334,16 @@ class _Connected:
             Error: When it did not begin.
 
         """
-        return HistoryFile(
-            self._native.download_history(
-                _names(variables), *_range(start, end), every, time_zone, format
+        past = _past(variables, start, end, time_zone)
+        return self._core.download(
+            wire.ExportHistoryRequest(
+                ids=past.ids,
+                paths=past.paths,
+                from_=past.from_,
+                to=past.to,
+                interval=every or "",
+                time_zone=past.time_zone,
+                format=_file_format(format),
             )
         )
 
@@ -361,10 +374,7 @@ class _Connected:
         if limit < 1:
             message = "limit is how many events to give, from 1"
             raise InvalidError(message)
-        found: tuple[Event, ...] = self._native.events(
-            native_filter(**filter), oldest_first, limit
-        )
-        return found
+        return self._core.events(_in_order(search(**filter), oldest_first), limit)
 
     def event_pages(
         self,
@@ -376,9 +386,7 @@ class _Connected:
 
         The rest is as in `events`.
         """
-        return EventPages(
-            self._native.event_pages(native_filter(**filter), oldest_first)
-        )
+        return self._core.event_pages(_in_order(search(**filter), oldest_first))
 
     def download_events(
         self,
@@ -400,8 +408,20 @@ class _Connected:
             Error: When it did not begin.
 
         """
-        return HistoryFile(
-            self._native.download_events(native_filter(**filter), format)
+        which = search(**filter)
+        return self._core.download(
+            wire.ExportEventsRequest(
+                from_=which.from_,
+                to=which.to,
+                time_zone=which.time_zone,
+                categories=which.categories,
+                kinds=which.kinds,
+                path=which.path,
+                min_priority=which.min_priority,
+                account=which.account,
+                integration=which.integration,
+                format=_file_format(format),
+            )
         )
 
     def verify_events(
@@ -421,8 +441,9 @@ class _Connected:
             Error: When it could not be checked.
 
         """
-        verified: Verified = self._native.verify_events(journal, since)
-        return verified
+        number = named(wire.EventJournal, "journal", journal)
+        request = wire.VerifyEventsRequest(journal=number, after=since or "")
+        return self._core.verify_events(request)
 
     @property
     def connection(self) -> Connection:
@@ -430,12 +451,11 @@ class _Connected:
 
         They do not need it to work.
         """
-        connection: Connection = self._native.connection()
-        return connection
+        return self._core.connection()
 
     def close(self) -> None:
         """Close the client, and all that it follows. The session does not end."""
-        self._native.close()
+        self._core.close()
 
     def __enter__(self) -> Self:
         """Give the client, which is closed at the end of the ``with``."""
@@ -505,8 +525,7 @@ class Client(_Connected):
         of them.
         """
         time_us = None if time is None else _micros(time)
-        stored: Stored = self._native.write(_pairs(values), time_us, give_up_after)
-        return stored
+        return self._core.write(_pairs(values), time_us, give_up_after)
 
     def follow_alarms(
         self,
@@ -537,9 +556,13 @@ class Client(_Connected):
             Error: When it could not begin.
 
         """
-        return FollowingAlarms(
-            self._native.follow_alarms(folder, min_priority, with_hidden, give_up_after)
+        followed = self._core.follow_alarms(
+            _name(folder),
+            0 if min_priority is None else priority_named(min_priority),
+            with_hidden=with_hidden,
+            give_up_after=give_up_after,
         )
+        return FollowingAlarms(self._core, followed)
 
     def acknowledge(
         self,
@@ -568,7 +591,13 @@ class Client(_Connected):
             Error: When it was not done.
 
         """
-        self._native.acknowledge(seen(alarms), comment, give_up_after)
+        named = seen(alarms)
+        action = wire.AcknowledgeAlarms(
+            alarms=[wire.SeenAlarm(alarm=alarm, seq=seq) for alarm, seq in named],
+            comment=comment,
+        )
+        request = wire.ActOnAlarmsRequest(acknowledge=action)
+        self._core.act([alarm for alarm, _ in named], request, give_up_after)
 
     def shelve(
         self,
@@ -583,14 +612,21 @@ class Client(_Connected):
         They are still watched, but notify nobody. It needs the permission ``Shelve``.
         The rest is as in `acknowledge`.
         """
-        lasts = duration.total_seconds()
-        self._native.shelve(ids(alarms), lasts, reason, give_up_after)
+        named = ids(alarms)
+        action = wire.ShelveAlarms(
+            alarms=named,
+            duration_ms=int(seconds(duration.total_seconds(), 0) * 1000),
+            reason=reason,
+        )
+        self._core.act(named, wire.ActOnAlarmsRequest(shelve=action), give_up_after)
 
     def unshelve(
         self, alarms: Alarm | Iterable[Alarm], *, give_up_after: float | None = None
     ) -> None:
         """Show some alarms that were shelved before their time, as `shelve`."""
-        self._native.unshelve(ids(alarms), give_up_after)
+        named = ids(alarms)
+        action = wire.UnshelveAlarms(alarms=named)
+        self._core.act(named, wire.ActOnAlarmsRequest(unshelve=action), give_up_after)
 
     def take_out_of_service(
         self,
@@ -604,13 +640,19 @@ class Client(_Connected):
         It is for when a machine is repaired, for example. It needs the permission
         ``EditAlarms``. The rest is as in `acknowledge`.
         """
-        self._native.take_out_of_service(ids(alarms), reason, give_up_after)
+        named = ids(alarms)
+        action = wire.TakeAlarmsOutOfService(alarms=named, reason=reason)
+        request = wire.ActOnAlarmsRequest(take_out_of_service=action)
+        self._core.act(named, request, give_up_after)
 
     def put_back_in_service(
         self, alarms: Alarm | Iterable[Alarm], *, give_up_after: float | None = None
     ) -> None:
         """Turn some alarms on again, as `take_out_of_service`."""
-        self._native.put_back_in_service(ids(alarms), give_up_after)
+        named = ids(alarms)
+        action = wire.PutAlarmsBackInService(alarms=named)
+        request = wire.ActOnAlarmsRequest(put_back_in_service=action)
+        self._core.act(named, request, give_up_after)
 
     def log_out(self) -> None:
         """End the session of a person at the server, and close the client.
@@ -619,7 +661,7 @@ class Client(_Connected):
             Error: When the server could not be told. The client goes on open.
 
         """
-        self._native.log_out()
+        self._core.log_out()
         self.close()
 
 
@@ -701,12 +743,14 @@ class Driver(_Connected):
         It is as `publish`, with a dictionary of variables and values, or with pairs
         of them: 10,000 at most. It is the fast way to give many.
         """
-        self._native.publish(
-            _pairs(values),
-            (quality.value, reason),
-            late,
-            None if time is None else _micros(time),
-            give_up_after,
+        pairs = _pairs(values)
+        self._core.publish(
+            [name for name, _ in pairs],
+            [data for _, data in pairs],
+            write_quality(quality, reason),
+            time_us=None if time is None else _micros(time),
+            is_late=late,
+            give_up_after=give_up_after,
         )
 
     def set_quality(
@@ -722,11 +766,13 @@ class Driver(_Connected):
 
         It is for when their device does not answer, and is as `publish` in the rest.
         """
-        self._native.set_quality(
-            _names(variables),
-            (quality.value, reason),
-            None if time is None else _micros(time),
-            give_up_after,
+        names = _names(variables)
+        self._core.publish(
+            names,
+            [None] * len(names),
+            write_quality(quality, reason),
+            time_us=None if time is None else _micros(time),
+            give_up_after=give_up_after,
         )
 
     def commands(
@@ -751,7 +797,9 @@ class Driver(_Connected):
             Error: When it could not begin.
 
         """
-        return Commands(self._native.commands(_names(variables), give_up_after))
+        return Commands(
+            self._core, self._core.commands(_names(variables), give_up_after)
+        )
 
 
 class _Followed(Generic[N]):
@@ -762,8 +810,10 @@ class _Followed(Generic[N]):
     connection may be lost and come back many times without any error.
     """
 
-    def __init__(self, native: Any) -> None:  # noqa: ANN401
-        self._native = native
+    def __init__(self, core: Core, followed: Followed[N]) -> None:
+        # While something is followed, its client goes on.
+        self._core = core
+        self._followed = followed
 
     def next(self, timeout: float | None = None) -> N | None:
         """Wait for the next news.
@@ -782,15 +832,19 @@ class _Followed(Generic[N]):
                 refused it, or every variable is lost.
 
         """
-        news: N | None = self._native.next(timeout)
-        if news is None and self._native.is_closed():
+        news = self._followed.next(timeout)
+        if news is None and self._followed.is_closed:
             message = "it is closed"
             raise ClosedError(message)
         return news
 
     def close(self) -> None:
         """Stop following. It may be called from another thread."""
-        self._native.close()
+        self._followed.close()
+
+    def __del__(self) -> None:
+        """Stop following, since nobody can take the news."""
+        self._followed.close()
 
     def __iter__(self) -> Iterator[N]:
         """Give the news one by one."""
@@ -798,7 +852,7 @@ class _Followed(Generic[N]):
 
     def __next__(self) -> N:
         """Wait for the next news."""
-        news: N | None = self._native.next(None)
+        news = self._followed.next(None)
         if news is None:
             raise StopIteration
         return news
@@ -824,6 +878,8 @@ class Following(_Followed[News]):
 class FollowingEvery(_Followed[EveryNews]):
     """Every change of some variables. It comes from `Client.follow_every`."""
 
+    _followed: Every
+
     @property
     def last_seq(self) -> int:
         """The last batch that was given.
@@ -832,12 +888,13 @@ class FollowingEvery(_Followed[EveryNews]):
         once it has done its work with that batch, and gives it as the ``after`` of
         `Client.follow_every`.
         """
-        seq: int = self._native.last_seq()
-        return seq
+        return self._followed.last_seq
 
 
 class FollowingAlarms(_Followed[AlarmNews]):
     """The alarms of a folder. It comes from `Client.follow_alarms`."""
+
+    _followed: AlarmList
 
     @property
     def list(self) -> tuple[ActiveAlarm, ...]:
@@ -846,8 +903,7 @@ class FollowingAlarms(_Followed[AlarmNews]):
         First are the alarms that nobody has acknowledged, then the most urgent ones,
         and then the newest.
         """
-        alarms: tuple[ActiveAlarm, ...] = self._native.list()
-        return alarms
+        return self._followed.list()
 
 
 class Commands(_Followed[CommandNews]):
@@ -865,18 +921,63 @@ def _pairs(
     | Iterable[tuple[Variable, Data]],
 ) -> list[tuple[Variable, Data]]:
     pairs = values.items() if isinstance(values, Mapping) else values
-    return [(variable, _data(value)) for variable, value in pairs]
+    return [(_name(variable), _data(value)) for variable, value in pairs]
 
 
 def _names(variables: Variable | Iterable[Variable]) -> list[Variable]:
     # A text is also an iterable, of its letters.
     if isinstance(variables, int | str):
-        return [variables]
-    return list(variables)
+        return [_name(variables)]
+    return [_name(variable) for variable in variables]
 
 
-def _range(start: Moment, end: Moment | None) -> tuple[str, str | None]:
-    return moment(start), None if end is None else moment(end)
+def _name(variable: Variable) -> Variable:
+    if isinstance(variable, str):
+        return variable
+    if not isinstance(variable, int) or isinstance(variable, bool):
+        kind = type(variable).__name__
+        message = f"a variable is named by its path or its id, not by a {kind}"
+        raise TypeError(message)
+    if not 0 <= variable <= _LARGEST_ID:
+        message = "an id is a positive integer of 64 bits"
+        raise OverflowError(message)
+    return variable
+
+
+def _past(
+    variables: Variable | Iterable[Variable],
+    start: Moment,
+    end: Moment | None,
+    time_zone: str | None,
+) -> wire.ReadHistoryRequest:
+    names = _names(variables)
+    return wire.ReadHistoryRequest(
+        ids=[name for name in names if isinstance(name, int)],
+        paths=[name for name in names if isinstance(name, str)],
+        from_=moment(start),
+        to="" if end is None else moment(end),
+        time_zone=time_zone or "",
+    )
+
+
+def _in_order(
+    request: wire.ReadEventsRequest,
+    oldest_first: bool,  # noqa: FBT001
+) -> wire.ReadEventsRequest:
+    if oldest_first:
+        request.order = wire.EventOrder.EVENT_ORDER_OLDEST_FIRST
+    return request
+
+
+def _file_format(name: str) -> int:
+    formats = {
+        "csv": wire.HistoryFormat.HISTORY_FORMAT_CSV,
+        "parquet": wire.HistoryFormat.HISTORY_FORMAT_PARQUET,
+    }
+    if name not in formats:
+        message = 'a file is "csv" or "parquet"'
+        raise InvalidError(message)
+    return formats[name]
 
 
 def _micros(time: datetime) -> int:

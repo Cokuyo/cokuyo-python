@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, TypeAlias, cast
+
+from cokuyo import _protocol as wire
+from cokuyo._events import AlarmPriority, EventAuthor, read_author, short
+from cokuyo._values import Value, read_time, read_value
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from datetime import datetime
-
-    from cokuyo._events import AlarmPriority, EventAuthor
-    from cokuyo._values import Value
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,3 +131,40 @@ def seen(alarms: ActiveAlarm | Iterable[SeenAlarm]) -> list[tuple[int, int]]:
 
 def _seen(alarm: ActiveAlarm) -> tuple[int, int]:
     return alarm.id, 0 if alarm.activation is None else alarm.activation.seq
+
+
+def read_alarm(alarm: wire.ActiveAlarm) -> ActiveAlarm:
+    """Read an alarm as the server sends it."""
+    shelved, out = alarm.shelved, alarm.out_of_service
+    return ActiveAlarm(
+        id=alarm.alarm,
+        variable=alarm.variable,
+        path=alarm.path,
+        priority=cast("AlarmPriority", short(wire.AlarmPriority, alarm.priority)),
+        message=alarm.message,
+        response=alarm.response or None,
+        activation=_read_activation(alarm.activation),
+        shelved=None
+        if shelved is None
+        else AlarmShelving(
+            read_author(shelved.by), read_time(shelved.until_us), shelved.reason
+        ),
+        out_of_service=None
+        if out is None
+        else AlarmOutOfService(read_author(out.by), out.reason),
+    )
+
+
+def _read_activation(activation: wire.AlarmActivation | None) -> AlarmActivation | None:
+    if activation is None:
+        return None
+    seen_by = activation.acknowledged
+    return AlarmActivation(
+        seq=activation.seq,
+        value=read_value(activation.value),
+        is_over=activation.returned is not None,
+        returned=read_value(activation.returned),
+        acknowledged=None
+        if seen_by is None
+        else AlarmAcknowledgement(read_author(seen_by.by), seen_by.comment or None),
+    )

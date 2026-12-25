@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypedDict
 
+from cokuyo import _protocol as wire
 from cokuyo._errors import InvalidError
-from cokuyo._history import Moment, _Parts, moment
+from cokuyo._history import Moment, Parts, moment
+from cokuyo._values import read_time
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from datetime import datetime
+    from enum import IntEnum
 
     from cokuyo._values import Data
 
@@ -51,7 +55,7 @@ class EventFilter(TypedDict, total=False):
     """Only what the integration with this id did."""
 
 
-def native_filter(  # noqa: PLR0913
+def search(  # noqa: PLR0913
     *,
     start: Moment | None = None,
     end: Moment | None = None,
@@ -62,23 +66,50 @@ def native_filter(  # noqa: PLR0913
     min_priority: AlarmPriority | None = None,
     account: int | None = None,
     integration: int | None = None,
-) -> dict[str, Any]:
-    """Give a filter as the part in Rust takes it."""
+) -> wire.ReadEventsRequest:
+    """Ask for the events of a filter."""
     # A text is also an iterable, of its letters.
     if isinstance(categories, str) or isinstance(kinds, str):
         message = 'categories and kinds are lists, such as ["write"]'
         raise InvalidError(message)
-    return {
-        "start": None if start is None else moment(start),
-        "end": None if end is None else moment(end),
-        "time_zone": time_zone,
-        "categories": list(categories),
-        "kinds": list(kinds),
-        "path": path,
-        "min_priority": min_priority,
-        "account": account,
-        "integration": integration,
-    }
+    return wire.ReadEventsRequest(
+        from_="" if start is None else moment(start),
+        to="" if end is None else moment(end),
+        time_zone=time_zone or "",
+        categories=[
+            named(wire.EventCategory, "category", category) for category in categories
+        ],
+        kinds=list(kinds),
+        path=path or "",
+        min_priority=0 if min_priority is None else priority_named(min_priority),
+        account=account,
+        integration=integration,
+    )
+
+
+def named(names: type[IntEnum], what: str, name: str) -> int:
+    """Give the number of what a program names in lower case."""
+    for one in names:
+        if one and name == short(names, one):
+            return int(one)
+    message = f'there is no {what} "{name}"'
+    raise InvalidError(message)
+
+
+def priority_named(name: str) -> int:
+    """Give the number of a priority."""
+    return named(wire.AlarmPriority, "priority", name)
+
+
+def short(names: type[IntEnum], number: int) -> str:
+    """Give `EVENT_CATEGORY_ALARM` as `alarm`. The first one has the same beginning."""
+    first = names(0).name
+    try:
+        name = names(number).name
+    except ValueError:
+        # It is of a newer server.
+        name = first
+    return name[len(first) - len("UNSPECIFIED") :].lower()
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,8 +234,72 @@ class Verified:
     checked."""
 
 
-class EventPages(_Parts[tuple[Event, ...]]):
+class EventPages(Parts[tuple[Event, ...]]):
     """Every event that matches, in pages. It comes from `Client.event_pages`.
 
     A page may have none and not be the last.
     """
+
+
+def read_author(author: wire.EventAuthor | None) -> EventAuthor:
+    """Read who did something."""
+    author = author or wire.EventAuthor()
+    return EventAuthor(
+        kind=short(wire.EventAuthorKind, author.kind),
+        id=author.id,
+        name=author.name or None,
+        place=short(wire.EventPlace, author.place),
+        address=author.address or None,
+        place_id=author.place_id,
+        place_name=author.place_name or None,
+    )
+
+
+def read_event(event: wire.Event) -> Event:
+    """Read an event as the server sends it."""
+    about = event.object
+    return Event(
+        category=short(wire.EventCategory, event.category),
+        kind=event.kind,
+        time=read_time(event.time_us),
+        happened=None if event.happened_us is None else read_time(event.happened_us),
+        author=read_author(event.author),
+        path=event.path or None,
+        variable=event.variable,
+        folder=event.folder,
+        alarm=event.alarm,
+        priority=short(wire.AlarmPriority, event.priority) if event.priority else None,
+        message=event.message or None,
+        object=None if about is None else EventObject(about.kind, about.id, about.name),
+        before=_read_json(event.before),
+        after=_read_json(event.after),
+        details=_read_json(event.details),
+        refused=None if event.refused is None else _read_code(event.refused),
+        times=event.times,
+        failure=event.failure or None,
+        seq=event.seq,
+        journal=short(wire.EventJournal, event.journal),
+        number=event.number,
+        hash=event.hash,
+    )
+
+
+def _read_json(text: str) -> Any:  # noqa: ANN401
+    return json.loads(text) if text else None
+
+
+def _read_code(code: int) -> str:
+    try:
+        return wire.ErrorCode(code).name
+    except ValueError:
+        return wire.ErrorCode.UNSPECIFIED.name
+
+
+def read_problem(problem: wire.EventChainProblem) -> ChainProblem:
+    """Read what is wrong in a chain."""
+    return ChainProblem(
+        kind=short(wire.EventChainProblemKind, problem.kind),
+        first=problem.first,
+        last=problem.last,
+        message=problem.message,
+    )

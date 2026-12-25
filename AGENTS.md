@@ -1,8 +1,8 @@
 # cokuyo-python: instructions for agents
 
 This repository holds the official Python SDK of Cokuyo, the package `cokuyo` on PyPI. It
-is a layer on the Rust SDK, the crate `cokuyo` on crates.io. It is open source under the
-MIT license.
+is all Python, and shares only the protocol with the SDKs for other languages. It is open
+source under the MIT license.
 
 ## Layout
 
@@ -11,31 +11,40 @@ python/cokuyo/       what programs use, with its types and its documentation
   _client.py         connect, Client, Driver and what they follow
   _values.py         values and news
   _history.py        the past values, and their download
+  _events.py         what happened
   _alarms.py         the alarms that need attention
   _errors.py         the exceptions
-src/                 cokuyo._native, the private part in Rust
-  runtime.rs         waiting from Python for what the Rust SDK does
-  ending.rs          what waits when Python ends
-  convert.rs         values and news, from Rust to the classes of _values.py
-  events.rs alarms.rs   what happened and the alarms, to the classes of theirs
-  errors.rs          errors, from Rust to the classes of _errors.py
-  logs.rs            the logs of the Rust SDK, to the logging of Python
+                     how it works inside
+  _engine.py         the thread where the SDK works, and waiting for it
+  _core.py           what a client does
+  _auth.py _rest.py _tls.py   the session, HTTP and which servers are trusted
+  _live.py           the live connection: connecting again, and what is sent again
+  _socket.py         one connection of it
+  _publisher.py      what a driver publishes, numbered
+  _feed.py           what is followed: _latest.py, _every.py and _alarm_list.py
+  _wire.py           how Protocol Buffers sends each thing
+  _protocol.py       the messages: `hatch_build.py` writes it at each build
+hatch_build.py       writes the messages from proto/
 tests/plant.py       a simulated server, which a test can cut
-proto/               the definitions of the protocol: a submodule, only for that server
+tests/script.py      a server that does only what a test tells it, step by step
+proto/               the definitions of the protocol: a submodule
 examples/            programs that connect to a real server
 ```
 
 ## Rules
 
-- How to connect again, catch up and write only once is decided in `cokuyo-rust`. A change
-  there comes here with a new version of the crate, and is never written here again.
-- `cokuyo._native` is private and has no types of its own: whatever a program sees is
-  declared in `python/cokuyo`, once.
-- Nothing waits with Python locked, and Ctrl+C ends every wait: use `Engine::wait`.
-- A thread of the Rust SDK never waits for Python.
-- A thread goes back to Python only through `Back`, and a process that was forked never
-  drops what its parent had: use `Engine::drop`. Otherwise the process crashes.
-- No `unwrap`, `expect` or `panic!`, and no silent errors.
+- When the network fails, every SDK of Cokuyo does the same: connecting again, catching up
+  and writing only once. A change of that here goes to `cokuyo-rust` and `cokuyo-js` too.
+- What a dependency needs, everybody who installs the SDK needs: only what is all Python, or
+  works without its compiled part, and as few as possible.
+- Everything of the network happens in the thread of `Engine`, and only there. What a program
+  calls goes through `Engine.wait` or `Engine.tell`, so that Ctrl+C ends every wait.
+- That thread never waits for the program, and calls no code of it but the handlers of its
+  logs.
+- A process that was forked never uses what its parent had: `Engine.check` says so.
+- A driver may give 10,000 values each second on a Raspberry Pi, so what happens for each
+  value is measured before it is changed.
+- No silent errors. What fails is an `Error` of the SDK, and not one of a dependency.
 - Tokens and passwords are never logged or shown.
 - Generated code is never committed.
 - Every public item has a docstring. Other comments are few, for what is not obvious.
@@ -45,10 +54,10 @@ examples/            programs that connect to a real server
 
 ## Releasing
 
-1. In a pull request, change the version in `Cargo.toml` and `Cargo.lock`, and add it to
+1. In a pull request, change the version in `python/cokuyo/_version.py`, and add it to
    `CHANGELOG.md`.
 2. Once it is merged, push the tag `v<version>` on that commit of `main`.
-   `.github/workflows/publish.yml` checks it, builds it for each system, tests it and
+   `.github/workflows/publish.yml` checks it, builds it, tests what was built and
    publishes it on PyPI.
 
 A version that is published cannot be changed, and its number cannot be used again.
@@ -58,10 +67,9 @@ A version that is published cannot be changed, and its number cannot be used aga
 ```sh
 git submodule update --init
 python -m venv .venv && . .venv/bin/activate
-pip install --upgrade pip && pip install maturin --group test --group lint
-maturin develop
+pip install --upgrade pip && pip install --group test --group lint --editable .
 pytest
 ruff format --check && ruff check && mypy
-cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
-cargo deny check
 ```
+
+Install it again after a change in `proto/` or in `hatch_build.py`.

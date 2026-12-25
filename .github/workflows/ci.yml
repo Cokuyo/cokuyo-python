@@ -12,35 +12,27 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   check:
     name: Format, lint and types
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
-      # Installs the version pinned in rust-toolchain.toml.
-      - name: Install Rust
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
+        with:
+          submodules: true
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
 
-      - name: Rust
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Python
+      # Installing it writes the messages of the protocol, whose types mypy reads.
+      - name: Install
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --group lint
+          python -m pip install --group lint --editable .
+
+      - name: Check
+        run: |
           ruff format --check
           ruff check
           mypy
@@ -63,11 +55,6 @@ jobs:
         with:
           submodules: true
 
-      - name: Install Rust
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -79,13 +66,3 @@ jobs:
 
       - name: Test
         run: python -m pytest
-
-  cargo-deny:
-    name: Advisories, licenses and sources
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check advisories bans licenses sources
-          rust-version: "1.100.1"

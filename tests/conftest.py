@@ -1,32 +1,37 @@
 """What the tests share."""
 
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
+from grpc_tools import protoc
 
 import cokuyo
 
 PROTO = Path(__file__).parent.parent / "proto"
 
 
-@pytest.fixture(scope="session")
-def _messages(tmp_path_factory):
-    """Write the messages of the protocol from its definitions."""
-    from grpc_tools import protoc  # noqa: PLC0415
+MESSAGES = tempfile.TemporaryDirectory(prefix="cokuyo-messages")
 
-    folder = tmp_path_factory.mktemp("messages")
+
+def write_messages(folder):
+    """Write the messages of the protocol from its definitions, for the servers."""
     files = [str(file) for file in PROTO.glob("cokuyo/v1/*.proto")]
     files += [str(file) for file in PROTO.glob("google/api/*.proto")]
     includes = [f"-I{PROTO}", f"-I{Path(protoc.__file__).parent / '_proto'}"]
     assert protoc.main(["protoc", *includes, f"--python_out={folder}", *files]) == 0
     sys.path.insert(0, str(folder))
     # They are in the package `cokuyo.v1`.
-    cokuyo.__path__.append(str(folder / "cokuyo"))
+    cokuyo.__path__.append(str(Path(folder) / "cokuyo"))
+
+
+# The tests import them at their beginning.
+write_messages(MESSAGES.name)
 
 
 @pytest.fixture
-def plant(_messages):
+def plant():
     """Start a simulated server, with three variables."""
     from plant import Plant  # noqa: PLC0415
 
@@ -42,3 +47,26 @@ def client(plant):
     """Log in at the simulated server."""
     with plant.connect() as client:
         yield client
+
+
+@pytest.fixture
+def script():
+    """Start a server that does only what the test tells it."""
+    from script import Script  # noqa: PLC0415
+
+    with Script() as script:
+        yield script
+
+
+@pytest.fixture
+def person(script):
+    """Log in at that server."""
+    with script.connect() as client:
+        yield client
+
+
+@pytest.fixture
+def oven(script):
+    """Log in at that server as an External driver."""
+    with cokuyo.connect_driver(script.address, token="token") as driver:
+        yield driver

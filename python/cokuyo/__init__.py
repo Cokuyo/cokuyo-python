@@ -81,7 +81,6 @@ from cokuyo._history import (
     Moment,
     Past,
 )
-from cokuyo._native import __version__
 from cokuyo._values import (
     Batch,
     Change,
@@ -101,6 +100,7 @@ from cokuyo._values import (
     Value,
     Variable,
 )
+from cokuyo._version import __version__
 
 __all__ = [
     "ActiveAlarm",

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+It is all Python now, instead of a layer on the Rust SDK, and programs use it as before:
+
+- There is one package for every system. It also installs where there was none, such as a
+  Raspberry Pi with a system of 32 bits, Alpine Linux or Windows on ARM, without compiling
+  anything.
+- It needs `websockets` and `truststore`, which are all Python too.
+- Times before 1601 are right on Windows.
+
 ## 0.5.0
 
 On the Rust SDK 0.6.0:

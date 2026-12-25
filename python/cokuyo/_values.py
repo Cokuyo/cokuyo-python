@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
+
+from cokuyo import _protocol as wire
+from cokuyo._errors import InvalidError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cokuyo._errors import Error, ServerError
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -167,7 +172,7 @@ class Command:
     """Its id."""
     value: Value
     """The value."""
-    _native: Any = field(repr=False, compare=False)
+    _answer: Callable[[str | None], None] = field(repr=False, compare=False)
 
     def applied(self) -> None:
         """Say that the device took it.
@@ -176,7 +181,7 @@ class Command:
             Error: When the server could not be told in 10 seconds.
 
         """
-        self._native.answer(None)
+        self._answer(None)
 
     def failed(self, why: object) -> None:
         """Say that the device did not take it.
@@ -188,7 +193,7 @@ class Command:
             Error: When the server could not be told in 10 seconds.
 
         """
-        self._native.answer(str(why))
+        self._answer(str(why))
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,3 +215,68 @@ EveryNews: TypeAlias = Start | Batch | Gap | Lost
 
 CommandNews: TypeAlias = Command | Lost
 """What `Driver.commands` gives."""
+
+_QUALITIES = {
+    Quality.GOOD: wire.Quality.QUALITY_GOOD,
+    Quality.UNCERTAIN: wire.Quality.QUALITY_UNCERTAIN,
+    Quality.BAD: wire.Quality.QUALITY_BAD,
+}
+
+_GOOD = int(wire.Quality.QUALITY_GOOD)
+
+_OF_QUALITIES = {int(number): quality for quality, number in _QUALITIES.items()}
+
+_REASONS = {
+    reason.name.removeprefix("REASON_"): int(reason) for reason in wire.Reason if reason
+}
+
+_OF_REASONS = {number: name for name, number in _REASONS.items()}
+
+_FIRST = (datetime.min.replace(tzinfo=timezone.utc) - EPOCH) // timedelta(
+    microseconds=1
+)
+_LAST = (datetime.max.replace(tzinfo=timezone.utc) - EPOCH) // timedelta(microseconds=1)
+
+
+def read_time(micros: int) -> datetime:
+    """Read a time of the protocol, or the nearest one that Python has."""
+    return EPOCH + timedelta(microseconds=min(max(micros, _FIRST), _LAST))
+
+
+def read_quality(quality: int, reason: int) -> tuple[Quality, str | None]:
+    """Read a quality and its reason. One that is not known is never shown as good."""
+    if quality == _GOOD:
+        return Quality.GOOD, None
+    return _OF_QUALITIES.get(quality, Quality.BAD), _OF_REASONS.get(reason)
+
+
+def write_quality(quality: Quality, reason: str | None) -> tuple[int, int]:
+    """Give a quality and its reason to the protocol."""
+    if reason is None:
+        return int(_QUALITIES[quality]), 0
+    if quality is Quality.GOOD:
+        message = "a good quality needs no reason"
+        raise InvalidError(message)
+    if reason not in _REASONS:
+        message = f'there is no reason "{reason}"'
+        raise InvalidError(message)
+    return int(_QUALITIES[quality]), _REASONS[reason]
+
+
+def read_data(data: wire.Data | None) -> Data | None:
+    """Read the data of a value. ``None`` when this version does not know its type."""
+    if data is None:
+        return None
+    if data.float_value is not None:
+        return data.float_value
+    if data.int_value is not None:
+        return data.int_value
+    return data.text_value if data.bool_value is None else data.bool_value
+
+
+def read_value(value: wire.Value | None) -> Value | None:
+    """Read a value. ``None`` when this version does not know the type of its data."""
+    if value is None or (data := read_data(value.data)) is None:
+        return None
+    quality, reason = read_quality(value.quality, value.reason)
+    return Value(data, read_time(value.source_time_us), quality, reason)
