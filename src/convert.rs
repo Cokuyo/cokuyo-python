@@ -159,7 +159,7 @@ pub(crate) fn name<'py>(py: Python<'py>, variable: &VariableRef) -> PyResult<Bou
 }
 
 /// The nearest time that Python has, whose years go from 1 to 9999.
-fn time(py: Python<'_>, time: SystemTime) -> PyResult<Bound<'_, PyAny>> {
+pub(crate) fn time(py: Python<'_>, time: SystemTime) -> PyResult<Bound<'_, PyAny>> {
     const FIRST: i64 = -62_135_596_800_000_000;
     const LAST: i64 = 253_402_300_799_999_999;
     const SECOND: i64 = 1_000_000;
@@ -218,7 +218,7 @@ fn value<'py>(py: Python<'py>, value: Option<Value>) -> PyResult<Option<Bound<'p
 }
 
 /// Each of some things as Python has it, in a tuple.
-fn each<'py, T>(
+pub(crate) fn each<'py, T>(
     py: Python<'py>,
     all: Vec<T>,
     one: impl Fn(Python<'py>, T) -> PyResult<Bound<'py, PyAny>>,

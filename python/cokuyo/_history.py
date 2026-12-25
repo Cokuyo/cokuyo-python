@@ -156,7 +156,9 @@ class HistoryValues(_Parts[Past]):
 
 
 class HistoryFile(_Parts[bytes]):
-    """A file that is being downloaded. It comes from `Client.download_history`.
+    """A file that is being downloaded.
+
+    It comes from `Client.download_history` or `Client.download_events`.
 
     A ``for`` gives its parts, and ends with an error when the connection is lost
     before the end of the file.

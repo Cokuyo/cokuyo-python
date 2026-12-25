@@ -40,7 +40,8 @@ class Plant:
         self.published = []
         self.asked = []
         self.pages = []
-        """What it answers to who asks for the history: the cursors are positions."""
+        """What it answers to who asks for the history or the events: the cursors are
+        positions."""
         self.file = []
         """The parts of what it lets download. With ``None``, it is cut there."""
         self.lines = set()
@@ -74,6 +75,9 @@ class Plant:
         app.router.add_post("/api/v1/auth/{what}", self._auth)
         app.router.add_get("/api/v1/history", self._history)
         app.router.add_get("/api/v1/history/export", self._export)
+        app.router.add_get("/api/v1/events", self._history)
+        app.router.add_get("/api/v1/events/verification", self._history)
+        app.router.add_get("/api/v1/events/export", self._export)
         self._runner = web.AppRunner(app, shutdown_timeout=0.1)
         await self._runner.setup()
         site = web.TCPSite(self._runner, "127.0.0.1", 0)

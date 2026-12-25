@@ -5,13 +5,15 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use cokuyo::{Client, ClientBuilder, Connection, Driver, History, HistoryFormat, Login, Publish};
 use pyo3::prelude::*;
+use pyo3::types::PyTuple;
 
 use crate::convert::{Name, NewData, NewQuality, moment, past, reading, stored};
 use crate::ending::detached;
 use crate::errors::{closed, error, exception, invalid, refused_variables};
+use crate::events::{Filter, events, journal, verified};
 use crate::follow::{
-    Close, Followed, Follows, NativeCommands, NativeFollowing, NativeFollowingEvery,
-    NativeHistoryFile, NativeHistoryValues,
+    Close, Followed, Follows, NativeCommands, NativeEventPages, NativeFollowing,
+    NativeFollowingEvery, NativeHistoryFile, NativeHistoryValues,
 };
 use crate::runtime::{Engine, seconds};
 
@@ -154,6 +156,14 @@ impl Drop for NativeClient {
 
 fn names(variables: Vec<Name>) -> Vec<cokuyo::VariableRef> {
     variables.into_iter().map(|Name(name)| name).collect()
+}
+
+fn file_format(py: Python<'_>, format: &str) -> PyResult<HistoryFormat> {
+    match format {
+        "csv" => Ok(HistoryFormat::Csv),
+        "parquet" => Ok(HistoryFormat::Parquet),
+        _ => Err(invalid(py, "a file is \"csv\" or \"parquet\"")),
+    }
 }
 
 fn in_range(
@@ -325,11 +335,7 @@ impl NativeClient {
         time_zone: Option<String>,
         format: &str,
     ) -> PyResult<NativeHistoryFile> {
-        let format = match format {
-            "csv" => HistoryFormat::Csv,
-            "parquet" => HistoryFormat::Parquet,
-            _ => return Err(invalid(py, "a file is \"csv\" or \"parquet\"")),
-        };
+        let format = file_format(py, format)?;
         let client = self.client(py)?;
         let mut history = in_range(&client, variables, start, end, time_zone);
         if let Some(every) = every {
@@ -391,6 +397,68 @@ impl NativeClient {
                 engine: self.engine,
                 followed: self.followed(commands),
             })
+        })
+    }
+
+    fn events<'py>(
+        &self,
+        py: Python<'py>,
+        filter: Filter,
+        oldest_first: bool,
+        limit: usize,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let client = self.client(py)?;
+        let mut search = filter.search(py, &client)?.limit(limit);
+        if oldest_first {
+            search = search.oldest_first();
+        }
+        self.engine.wait(py, search.into_future(), |found| {
+            events(py, found.map_err(|why| error(py, &why))?)
+        })
+    }
+
+    fn event_pages(
+        &self,
+        py: Python<'_>,
+        filter: Filter,
+        oldest_first: bool,
+    ) -> PyResult<NativeEventPages> {
+        let client = self.client(py)?;
+        let mut search = filter.search(py, &client)?;
+        if oldest_first {
+            search = search.oldest_first();
+        }
+        Ok(NativeEventPages(self.followed(search.pages())))
+    }
+
+    fn download_events(
+        &self,
+        py: Python<'_>,
+        filter: Filter,
+        format: &str,
+    ) -> PyResult<NativeHistoryFile> {
+        let format = file_format(py, format)?;
+        let client = self.client(py)?;
+        let search = filter.search(py, &client)?;
+        self.engine.wait(py, search.download(format), |file| {
+            let file = file.map_err(|why| error(py, &why))?;
+            Ok(NativeHistoryFile(self.followed(file)))
+        })
+    }
+
+    fn verify_events<'py>(
+        &self,
+        py: Python<'py>,
+        journal_name: &str,
+        since: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let client = self.client(py)?;
+        let mut verify = client.verify_events(journal(py, journal_name)?);
+        if let Some(since) = since {
+            verify = verify.since(since);
+        }
+        self.engine.wait(py, verify.into_future(), |answer| {
+            verified(py, answer.map_err(|why| error(py, &why))?)
         })
     }
 

@@ -9,6 +9,14 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
 
 from cokuyo import _native
 from cokuyo._errors import ClosedError, InvalidError
+from cokuyo._events import (
+    Event,
+    EventFilter,
+    EventJournal,
+    EventPages,
+    Verified,
+    native_filter,
+)
 from cokuyo._history import HistoryFile, HistoryValues, Moment, Past, moment
 from cokuyo._values import (
     EPOCH,
@@ -26,7 +34,7 @@ from cokuyo._values import (
 if TYPE_CHECKING:
     from types import TracebackType
 
-    from typing_extensions import Self
+    from typing_extensions import Self, Unpack
 
 N = TypeVar("N")
 
@@ -316,6 +324,96 @@ class _Connected:
                 _names(variables), *_range(start, end), every, time_zone, format
             )
         )
+
+    def events(
+        self,
+        *,
+        limit: int = 100,
+        oldest_first: bool = False,
+        **filter: Unpack[EventFilter],  # noqa: A002
+    ) -> tuple[Event, ...]:
+        """Search what happened in the plant, the newest first.
+
+        It has alarms, the state of the server and its integrations, and the audit
+        trail, which says who did what.
+
+            for event in plant.events(kinds=["write"], path="/north"):
+                print(event.time, event.author.name, event.path, event.after)
+
+        Args:
+            limit: How many events it gives at most.
+            oldest_first: Gives the oldest first.
+            filter: Which events: see `EventFilter`.
+
+        Raises:
+            Error: When they could not be read.
+
+        """
+        if limit < 1:
+            message = "limit is how many events to give, from 1"
+            raise InvalidError(message)
+        found: tuple[Event, ...] = self._native.events(
+            native_filter(**filter), oldest_first, limit
+        )
+        return found
+
+    def event_pages(
+        self,
+        *,
+        oldest_first: bool = False,
+        **filter: Unpack[EventFilter],  # noqa: A002
+    ) -> EventPages:
+        """Give every event that matches, in pages for a ``for``.
+
+        The rest is as in `events`.
+        """
+        return EventPages(
+            self._native.event_pages(native_filter(**filter), oldest_first)
+        )
+
+    def download_events(
+        self,
+        *,
+        format: Literal["csv", "parquet"] = "csv",  # noqa: A002
+        **filter: Unpack[EventFilter],  # noqa: A002
+    ) -> HistoryFile:
+        """Download every event that matches as one file of any size, oldest first.
+
+            plant.download_events(start="2026-12-01").save("december.csv")
+
+        It leaves an entry in the audit trail.
+
+        Args:
+            format: The kind of file.
+            filter: Which events: see `EventFilter`.
+
+        Raises:
+            Error: When it did not begin.
+
+        """
+        return HistoryFile(
+            self._native.download_events(native_filter(**filter), format)
+        )
+
+    def verify_events(
+        self, journal: EventJournal = "audit", *, since: str | None = None
+    ) -> Verified:
+        """Check that nobody changed or took out an entry of a journal of events.
+
+        Each entry has the hash of the one before, so a change breaks the chain.
+        Whoever can write on the disk of the server could make the whole chain again:
+        that is found only with a ``last`` that was kept somewhere else.
+
+        Args:
+            journal: The audit trail, or ``"operation"``.
+            since: The ``last`` of another time.
+
+        Raises:
+            Error: When it could not be checked.
+
+        """
+        verified: Verified = self._native.verify_events(journal, since)
+        return verified
 
     @property
     def connection(self) -> Connection:

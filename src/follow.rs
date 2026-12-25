@@ -4,17 +4,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use cokuyo::{
-    Command, CommandNews, Error, EveryNews, Following, FollowingEvery, HistoryFile, HistoryValues,
-    News, Past, TakingCommands,
+    Command, CommandNews, Error, Event, EventPages, EveryNews, Following, FollowingEvery,
+    HistoryFile, HistoryValues, News, Past, TakingCommands,
 };
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyTuple};
 use tokio::sync::{Mutex, watch};
 use tokio::time::timeout;
 
 use crate::convert::{command_news, every_news, news, past};
 use crate::ending::detached;
 use crate::errors::{error, invalid};
+use crate::events::events;
 use crate::runtime::{Engine, seconds};
 
 /// What gives news, or parts, one after another.
@@ -64,6 +65,15 @@ impl Follows for TakingCommands {
     type News = CommandNews;
 
     async fn next(&mut self) -> Result<CommandNews, Error> {
+        self.next().await
+    }
+}
+
+impl Follows for EventPages {
+    /// `None` after the last page.
+    type News = Option<Vec<Event>>;
+
+    async fn next(&mut self) -> Result<Self::News, Error> {
         self.next().await
     }
 }
@@ -313,5 +323,27 @@ impl NativeCommand {
         };
         self.engine
             .wait(py, answer, |done| done.map_err(|why| error(py, &why)))
+    }
+}
+
+/// As [`NativeHistoryValues`].
+#[pyclass(frozen, module = "cokuyo._native")]
+pub(crate) struct NativeEventPages(pub(crate) Arc<Followed<EventPages>>);
+
+#[pymethods]
+impl NativeEventPages {
+    fn next<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        let page = self.0.next(py, None, |page| {
+            page.map(|page| events(py, page)).transpose()
+        })?;
+        Ok(page.flatten())
+    }
+
+    fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    fn close(&self, py: Python<'_>) {
+        detached(py, || self.0.close());
     }
 }
