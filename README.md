@@ -99,6 +99,24 @@ Without `every`, `history` gives what a chart needs: each value of the variables
 few, and intervals of the others. `history_values` gives each one, in pages. When a
 download is cut, it ends with an error, so a part of the file is never taken for the whole.
 
+## What happened
+
+```python
+for event in plant.events(kinds=["write"], path="/north", start="2026-12-01"):
+    print(event.time, event.author.name, event.path, event.before, "->", event.after)
+
+verified = plant.verify_events("audit")
+print(verified.problem or "nobody changed it", verified.last)
+```
+
+The newest come first, 100 unless `limit` says another number. `event_pages` gives all of
+them and `download_events` a file. The account gets only what it may read: writes, changes
+of the configuration and logins need the permission `Audit`.
+
+`verify_events` checks that nobody changed or took out an entry. Keep `last` somewhere
+outside the server and give it back as `since` the next time: then not even whoever can
+write on its disk can make up another trail.
+
 ## Whom to trust
 
 The SDK trusts the certificates that the operating system trusts. A server at a plant often

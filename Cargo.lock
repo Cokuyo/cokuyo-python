@@ -127,9 +127,9 @@ dependencies = [
 
 [[package]]
 name = "cokuyo"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "521c3e3540daf2dd1428668c0c4eddaea7c8de7582b9bd606ea202e385a5eee6"
+checksum = "0c93060aaa12bddcef7d7436a7e94faa870f046bf390c76e3c318703413f67c6"
 dependencies = [
  "futures-util",
  "getrandom 0.4.4",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "cokuyo-python"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cokuyo",
  "pyo3",

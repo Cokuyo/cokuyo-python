@@ -5,6 +5,7 @@ mod client;
 mod convert;
 mod ending;
 mod errors;
+mod events;
 mod follow;
 mod logs;
 mod runtime;
@@ -19,8 +20,8 @@ mod _native {
     use crate::client::{NativeClient, connect, connect_driver};
     #[pymodule_export]
     use crate::follow::{
-        NativeCommand, NativeCommands, NativeFollowing, NativeFollowingEvery, NativeHistoryFile,
-        NativeHistoryValues,
+        NativeCommand, NativeCommands, NativeEventPages, NativeFollowing, NativeFollowingEvery,
+        NativeHistoryFile, NativeHistoryValues,
     };
 
     #[pymodule_init]

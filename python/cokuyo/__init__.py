@@ -15,6 +15,8 @@ connects again, follows the same variables and catches up.
   copy need.
 - `Client.read` and `Client.write` do it once.
 - `Client.history` gives what they had in the past, for a chart or a report.
+- `Client.events` searches what happened: alarms, what the server did, and who changed
+  what.
 
 A program that reads a machine or a system by itself and gives its values to Cokuyo is a
 `Driver` instead, which comes from `connect_driver`.
@@ -43,6 +45,18 @@ from cokuyo._errors import (
     UntrustedError,
     VariablesError,
     WriteUnknownError,
+)
+from cokuyo._events import (
+    AlarmPriority,
+    ChainProblem,
+    Event,
+    EventAuthor,
+    EventCategory,
+    EventFilter,
+    EventJournal,
+    EventObject,
+    EventPages,
+    Verified,
 )
 from cokuyo._history import (
     HistoryFile,
@@ -75,7 +89,9 @@ from cokuyo._values import (
 )
 
 __all__ = [
+    "AlarmPriority",
     "Batch",
+    "ChainProblem",
     "Change",
     "Client",
     "ClosedError",
@@ -86,6 +102,13 @@ __all__ = [
     "Data",
     "Driver",
     "Error",
+    "Event",
+    "EventAuthor",
+    "EventCategory",
+    "EventFilter",
+    "EventJournal",
+    "EventObject",
+    "EventPages",
     "EveryNews",
     "Following",
     "FollowingEvery",
@@ -116,6 +139,7 @@ __all__ = [
     "Value",
     "Variable",
     "VariablesError",
+    "Verified",
     "WriteUnknownError",
     "__version__",
     "connect",

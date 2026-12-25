@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+On the Rust SDK 0.5.0:
+
+- What happened in the plant, with the audit trail: `events`, `event_pages`, and
+  `download_events` as a CSV or Parquet file.
+- `verify_events` checks that nobody changed a journal of events.
+
 ## 0.3.0
 
 On the Rust SDK 0.4.0:
