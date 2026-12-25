@@ -1,6 +1,7 @@
 //! The part in Rust of the Python SDK. It is private: `python/cokuyo` gives it its
 //! types and its documentation.
 
+mod alarms;
 mod client;
 mod convert;
 mod ending;
@@ -16,6 +17,8 @@ use pyo3::prelude::*;
 mod _native {
     use pyo3::prelude::*;
 
+    #[pymodule_export]
+    use crate::alarms::NativeFollowingAlarms;
     #[pymodule_export]
     use crate::client::{NativeClient, connect, connect_driver};
     #[pymodule_export]

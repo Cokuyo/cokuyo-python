@@ -74,6 +74,23 @@ pub(crate) fn refused_variables<'py>(
     raised(py, "VariablesError", (text, PyTuple::new(py, refused)?))
 }
 
+pub(crate) fn refused_alarms<'py>(
+    py: Python<'py>,
+    refused: &[(u64, ServerError)],
+) -> PyResult<Bound<'py, PyAny>> {
+    let first = refused.first().map(|(id, why)| format!("{id}: {why}"));
+    let first = first.unwrap_or_default();
+    let text = match refused.len() {
+        1 => format!("an alarm is refused: {first}"),
+        count => format!("{count} alarms are refused: {first}"),
+    };
+    let refused = refused
+        .iter()
+        .map(|(id, error)| Ok((*id, server_error(py, error)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    raised(py, "AlarmsError", (text, PyTuple::new(py, refused)?))
+}
+
 pub(crate) fn server_error<'py>(
     py: Python<'py>,
     error: &ServerError,

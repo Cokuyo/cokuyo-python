@@ -7,6 +7,7 @@ import time
 
 from aiohttp import WSMsgType, web
 from cokuyo.v1 import (
+    active_alarms_pb2,
     auth_service_pb2,
     error_pb2,
     live_pb2,
@@ -44,6 +45,10 @@ class Plant:
         positions."""
         self.file = []
         """The parts of what it lets download. With ``None``, it is cut there."""
+        self.alarms = {}
+        """Those that are not normal, by id."""
+        self.alarm_results = []
+        """What it answers to what is asked of them."""
         self.lines = set()
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
@@ -105,6 +110,25 @@ class Plant:
                 await line.remove(number)
 
         self._do(remove())
+
+    def set_alarm(self, number, alarm):
+        """Change an alarm, or take it off the list."""
+
+        async def change():
+            if alarm is None:
+                del self.alarms[number]
+                more = {"removed": [number]}
+            else:
+                self.alarms[number] = alarm
+                more = {"changed": [alarm]}
+            for line in self.lines:
+                for subscription in line.alarm_subscriptions:
+                    update = active_alarms_pb2.AlarmUpdate(
+                        subscription=subscription, **more
+                    )
+                    await line.say(alarm_update=update)
+
+        self._do(change())
 
     def cut(self):
         self._do(self._cut())
@@ -223,6 +247,7 @@ class Line:
         self.plant = plant
         self.socket = socket
         self.subscriptions = {}
+        self.alarm_subscriptions = set()
 
     async def say(self, **message):
         message = live_pb2.ServerMessage(**message)
@@ -255,12 +280,16 @@ class Line:
         match what:
             case "read_values":
                 reply.read_values.variables.extend(self.plant.results(body))
-            case "write_values":
-                if not await self.write(body, reply):
+            case "write_values" | "act_on_alarms":
+                do = self.write if what == "write_values" else self.act
+                if not await do(body, reply):
                     return
             case "subscribe":
                 then = self.subscribe(body, reply)
+            case "subscribe_alarms":
+                then = self.subscribe_alarms(body, reply)
             case "unsubscribe":
+                self.alarm_subscriptions.discard(body.subscription)
                 if not body.ids:
                     self.subscriptions.pop(body.subscription, None)
                 reply.unsubscribe.SetInParent()
@@ -304,6 +333,21 @@ class Line:
         reply.write_values.seq = self.plant.write_ids[body.write_id]
         reply.write_values.already_stored = again
         return not self.plant.is_silent
+
+    async def act(self, body, reply):
+        self.plant.asked.append(body)
+        for result in self.plant.alarm_results:
+            reply.act_on_alarms.results.add(**result)
+        return not self.plant.is_silent
+
+    def subscribe_alarms(self, body, reply):
+        self.plant.asked.append(body)
+        self.alarm_subscriptions.add(body.subscription)
+        reply.subscribe_alarms.SetInParent()
+        update = active_alarms_pb2.AlarmUpdate(
+            subscription=body.subscription, changed=self.plant.alarms.values()
+        )
+        return [{"alarm_update": update}]
 
     def subscribe(self, body, reply):
         results = list(self.plant.results(body))

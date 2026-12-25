@@ -3,14 +3,18 @@
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use cokuyo::{Client, ClientBuilder, Connection, Driver, History, HistoryFormat, Login, Publish};
+use cokuyo::{
+    ActOnAlarms, Client, ClientBuilder, Connection, Driver, History, HistoryFormat, Login, Publish,
+    SeenAlarm, VariableRef,
+};
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
+use crate::alarms::{NativeFollowingAlarms, acted};
 use crate::convert::{Name, NewData, NewQuality, moment, past, reading, stored};
 use crate::ending::detached;
 use crate::errors::{closed, error, exception, invalid, refused_variables};
-use crate::events::{Filter, events, journal, verified};
+use crate::events::{Filter, events, journal, priority_named, verified};
 use crate::follow::{
     Close, Followed, Follows, NativeCommands, NativeEventPages, NativeFollowing,
     NativeFollowingEvery, NativeHistoryFile, NativeHistoryValues,
@@ -132,6 +136,21 @@ impl NativeClient {
         self.engine.wait(py, publish.into_future(), |done| {
             done.map_err(|why| error(py, &why))
         })
+    }
+
+    /// Does something to some alarms.
+    fn act(
+        &self,
+        py: Python<'_>,
+        ids: &[u64],
+        mut action: ActOnAlarms<'_>,
+        give_up_after: Option<f64>,
+    ) -> PyResult<()> {
+        if let Some(patience) = give_up_after {
+            action = action.give_up_after(seconds(py, patience)?);
+        }
+        self.engine
+            .wait(py, action.into_future(), |done| acted(py, ids, done))
     }
 
     fn followed<F: Follows>(&self, following: F) -> Arc<Followed<F>> {
@@ -398,6 +417,104 @@ impl NativeClient {
                 followed: self.followed(commands),
             })
         })
+    }
+
+    fn follow_alarms(
+        &self,
+        py: Python<'_>,
+        folder: Name,
+        min_priority: Option<&str>,
+        with_hidden: bool,
+        give_up_after: Option<f64>,
+    ) -> PyResult<NativeFollowingAlarms> {
+        let client = self.client(py)?;
+        let mut follow = match folder.0 {
+            VariableRef::Id(id) => client.follow_alarms(id),
+            VariableRef::Path(path) => client.follow_alarms(path.as_ref()),
+        };
+        if let Some(priority) = min_priority {
+            follow = follow.at_least(priority_named(py, priority)?);
+        }
+        if with_hidden {
+            follow = follow.with_hidden();
+        }
+        if let Some(patience) = give_up_after {
+            follow = follow.give_up_after(seconds(py, patience)?);
+        }
+        self.engine.wait(py, follow.into_future(), |following| {
+            let following = following.map_err(|why| error(py, &why))?;
+            Ok(NativeFollowingAlarms::new(self.followed(following)))
+        })
+    }
+
+    fn acknowledge(
+        &self,
+        py: Python<'_>,
+        alarms: Vec<(u64, u64)>,
+        comment: Option<String>,
+        give_up_after: Option<f64>,
+    ) -> PyResult<()> {
+        let client = self.client(py)?;
+        let ids: Vec<_> = alarms.iter().map(|(alarm, _)| *alarm).collect();
+        let seen = alarms
+            .into_iter()
+            .map(|(alarm, seq)| SeenAlarm { alarm, seq });
+        let mut action = client.acknowledge(seen);
+        if let Some(comment) = comment {
+            action = action.comment(comment);
+        }
+        if let Some(patience) = give_up_after {
+            action = action.give_up_after(seconds(py, patience)?);
+        }
+        self.engine
+            .wait(py, action.into_future(), |done| acted(py, &ids, done))
+    }
+
+    fn shelve(
+        &self,
+        py: Python<'_>,
+        alarms: Vec<u64>,
+        lasts: f64,
+        reason: String,
+        give_up_after: Option<f64>,
+    ) -> PyResult<()> {
+        let client = self.client(py)?;
+        let action = client.shelve(alarms.iter().copied(), seconds(py, lasts)?, reason);
+        self.act(py, &alarms, action, give_up_after)
+    }
+
+    fn unshelve(
+        &self,
+        py: Python<'_>,
+        alarms: Vec<u64>,
+        give_up_after: Option<f64>,
+    ) -> PyResult<()> {
+        let client = self.client(py)?;
+        let action = client.unshelve(alarms.iter().copied());
+        self.act(py, &alarms, action, give_up_after)
+    }
+
+    fn take_out_of_service(
+        &self,
+        py: Python<'_>,
+        alarms: Vec<u64>,
+        reason: String,
+        give_up_after: Option<f64>,
+    ) -> PyResult<()> {
+        let client = self.client(py)?;
+        let action = client.take_out_of_service(alarms.iter().copied(), reason);
+        self.act(py, &alarms, action, give_up_after)
+    }
+
+    fn put_back_in_service(
+        &self,
+        py: Python<'_>,
+        alarms: Vec<u64>,
+        give_up_after: Option<f64>,
+    ) -> PyResult<()> {
+        let client = self.client(py)?;
+        let action = client.put_back_in_service(alarms.iter().copied());
+        self.act(py, &alarms, action, give_up_after)
     }
 
     fn events<'py>(

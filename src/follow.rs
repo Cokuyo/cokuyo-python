@@ -100,7 +100,7 @@ impl<F: Follows> Followed<F> {
         })
     }
 
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         *self.closed.borrow()
     }
 
@@ -112,7 +112,7 @@ impl<F: Follows> Followed<F> {
     }
 
     /// The next news, or `None` when it is closed or there are none in time.
-    fn next<T>(
+    pub(crate) fn next<T>(
         &self,
         py: Python<'_>,
         wait: Option<f64>,

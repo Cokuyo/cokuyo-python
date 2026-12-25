@@ -49,9 +49,7 @@ impl Filter {
             events = events.about(path);
         }
         if let Some(priority) = self.min_priority {
-            events = events.at_least(named(py, "priority", &priority, |name| {
-                AlarmPriority::from_str_name(&format!("ALARM_PRIORITY_{name}"))
-            })?);
+            events = events.at_least(priority_named(py, &priority)?);
         }
         if let Some(account) = self.account {
             events = events.by_account(account);
@@ -66,6 +64,12 @@ impl Filter {
 pub(crate) fn journal(py: Python<'_>, name: &str) -> PyResult<EventJournal> {
     named(py, "journal", name, |name| {
         EventJournal::from_str_name(&format!("EVENT_JOURNAL_{name}"))
+    })
+}
+
+pub(crate) fn priority_named(py: Python<'_>, name: &str) -> PyResult<AlarmPriority> {
+    named(py, "priority", name, |name| {
+        AlarmPriority::from_str_name(&format!("ALARM_PRIORITY_{name}"))
     })
 }
 
@@ -84,7 +88,7 @@ fn named<T>(
 }
 
 /// `EVENT_CATEGORY_ALARM` as `alarm`.
-fn short(name: &str, prefix: &str) -> String {
+pub(crate) fn short(name: &str, prefix: &str) -> String {
     name.strip_prefix(prefix).unwrap_or(name).to_lowercase()
 }
 
@@ -129,7 +133,7 @@ pub(crate) fn events(py: Python<'_>, events: Vec<Event>) -> PyResult<Bound<'_, P
     })
 }
 
-fn author(py: Python<'_>, author: EventAuthor) -> PyResult<Bound<'_, PyAny>> {
+pub(crate) fn author(py: Python<'_>, author: EventAuthor) -> PyResult<Bound<'_, PyAny>> {
     class(py, "EventAuthor")?.call1((
         short(author.kind.as_str_name(), "EVENT_AUTHOR_KIND_"),
         author.id,

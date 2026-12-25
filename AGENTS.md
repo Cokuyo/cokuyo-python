@@ -11,11 +11,13 @@ python/cokuyo/       what programs use, with its types and its documentation
   _client.py         connect, Client, Driver and what they follow
   _values.py         values and news
   _history.py        the past values, and their download
+  _alarms.py         the alarms that need attention
   _errors.py         the exceptions
 src/                 cokuyo._native, the private part in Rust
   runtime.rs         waiting from Python for what the Rust SDK does
   ending.rs          what waits when Python ends
   convert.rs         values and news, from Rust to the classes of _values.py
+  events.rs alarms.rs   what happened and the alarms, to the classes of theirs
   errors.rs          errors, from Rust to the classes of _errors.py
   logs.rs            the logs of the Rust SDK, to the logging of Python
 tests/plant.py       a simulated server, which a test can cut

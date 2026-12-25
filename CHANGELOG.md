@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+On the Rust SDK 0.6.0:
+
+- `follow_alarms`: the alarms of a folder that need attention, kept up to date.
+- `acknowledge`, `shelve`, `unshelve`, `take_out_of_service` and `put_back_in_service`.
+
 ## 0.4.0
 
 On the Rust SDK 0.5.0:

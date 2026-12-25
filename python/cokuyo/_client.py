@@ -8,8 +8,17 @@ from numbers import Integral, Real
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
 
 from cokuyo import _native
+from cokuyo._alarms import (
+    ActiveAlarm,
+    Alarm,
+    AlarmNews,
+    SeenAlarm,
+    ids,
+    seen,
+)
 from cokuyo._errors import ClosedError, InvalidError
 from cokuyo._events import (
+    AlarmPriority,
     Event,
     EventFilter,
     EventJournal,
@@ -499,6 +508,110 @@ class Client(_Connected):
         stored: Stored = self._native.write(_pairs(values), time_us, give_up_after)
         return stored
 
+    def follow_alarms(
+        self,
+        folder: str | int = "/",
+        *,
+        min_priority: AlarmPriority | None = None,
+        with_hidden: bool = False,
+        give_up_after: float | None = None,
+    ) -> FollowingAlarms:
+        """Follow the alarms of a folder that are not normal.
+
+            alarms = plant.follow_alarms("/north")
+            for news in alarms:
+                print(len(alarms.list), "need attention")
+
+        It never falls behind: when an alarm changes several times before the program
+        takes it, only how it is at the end is given.
+
+        Args:
+            folder: The folder, by its path or by its id. It has the alarms of
+                everything in it. It is the whole plant unless it is given.
+            min_priority: Only alarms with this priority or a higher one.
+            with_hidden: Also those that are shelved or out of service.
+            give_up_after: How many seconds to insist on beginning, while there is
+                no connection: 10 unless it is given.
+
+        Raises:
+            Error: When it could not begin.
+
+        """
+        return FollowingAlarms(
+            self._native.follow_alarms(folder, min_priority, with_hidden, give_up_after)
+        )
+
+    def acknowledge(
+        self,
+        alarms: ActiveAlarm | Iterable[SeenAlarm],
+        *,
+        comment: str | None = None,
+        give_up_after: float | None = None,
+    ) -> None:
+        """Say that somebody has seen some alarms and takes care of them.
+
+        It needs the permission ``Acknowledge``. It is of the activation that they saw:
+        if an alarm became active again after that, it is refused with ``"CONFLICT"``.
+        One that somebody else acknowledged before is not an error.
+
+        As the other things that are done with alarms, it is asked again for a while
+        when the connection is lost before the answer: doing it twice changes nothing.
+
+        Args:
+            alarms: One of those that are followed, or several: 10,000 at most.
+            comment: What to add, for the others to read.
+            give_up_after: How many seconds to insist until the server answers: 10
+                unless it is given.
+
+        Raises:
+            AlarmsError: When some were refused. It says which. The rest is done.
+            Error: When it was not done.
+
+        """
+        self._native.acknowledge(seen(alarms), comment, give_up_after)
+
+    def shelve(
+        self,
+        alarms: Alarm | Iterable[Alarm],
+        duration: timedelta,
+        reason: str,
+        *,
+        give_up_after: float | None = None,
+    ) -> None:
+        """Hide some alarms for a while, and say why.
+
+        They are still watched, but notify nobody. It needs the permission ``Shelve``.
+        The rest is as in `acknowledge`.
+        """
+        lasts = duration.total_seconds()
+        self._native.shelve(ids(alarms), lasts, reason, give_up_after)
+
+    def unshelve(
+        self, alarms: Alarm | Iterable[Alarm], *, give_up_after: float | None = None
+    ) -> None:
+        """Show some alarms that were shelved before their time, as `shelve`."""
+        self._native.unshelve(ids(alarms), give_up_after)
+
+    def take_out_of_service(
+        self,
+        alarms: Alarm | Iterable[Alarm],
+        reason: str,
+        *,
+        give_up_after: float | None = None,
+    ) -> None:
+        """Turn some alarms off until somebody puts them back in service.
+
+        It is for when a machine is repaired, for example. It needs the permission
+        ``EditAlarms``. The rest is as in `acknowledge`.
+        """
+        self._native.take_out_of_service(ids(alarms), reason, give_up_after)
+
+    def put_back_in_service(
+        self, alarms: Alarm | Iterable[Alarm], *, give_up_after: float | None = None
+    ) -> None:
+        """Turn some alarms on again, as `take_out_of_service`."""
+        self._native.put_back_in_service(ids(alarms), give_up_after)
+
     def log_out(self) -> None:
         """End the session of a person at the server, and close the client.
 
@@ -721,6 +834,20 @@ class FollowingEvery(_Followed[EveryNews]):
         """
         seq: int = self._native.last_seq()
         return seq
+
+
+class FollowingAlarms(_Followed[AlarmNews]):
+    """The alarms of a folder. It comes from `Client.follow_alarms`."""
+
+    @property
+    def list(self) -> tuple[ActiveAlarm, ...]:
+        """The whole list, as the last news left it.
+
+        First are the alarms that nobody has acknowledged, then the most urgent ones,
+        and then the newest.
+        """
+        alarms: tuple[ActiveAlarm, ...] = self._native.list()
+        return alarms
 
 
 class Commands(_Followed[CommandNews]):
