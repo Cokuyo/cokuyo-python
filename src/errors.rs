@@ -54,6 +54,7 @@ pub(crate) fn exception<'py>(py: Python<'py>, error: &Error) -> PyResult<Bound<'
         Error::Timeout => "NoAnswerError",
         Error::Invalid(_) => "InvalidError",
         Error::NotUnderstood(_) => "NotUnderstoodError",
+        Error::Replaced => "ReplacedError",
         Error::NothingLeft => "NothingLeftError",
         Error::Closed => "ClosedError",
         _ => "Error",

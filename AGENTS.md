@@ -8,7 +8,7 @@ MIT license.
 
 ```
 python/cokuyo/       what programs use, with its types and its documentation
-  _client.py         connect, Client, Following and FollowingEvery
+  _client.py         connect, Client, Driver and what they follow
   _values.py         values and news
   _history.py        the past values, and their download
   _errors.py         the exceptions

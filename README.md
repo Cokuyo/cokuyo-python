@@ -1,7 +1,8 @@
 # cokuyo
 
 The Python SDK of [Cokuyo](https://github.com/Cokuyo), a SCADA platform. It follows,
-reads and writes the variables of a plant, and gives their history.
+reads and writes the variables of a plant, and gives their history. It also connects a
+machine or a system of your own as a driver.
 
 ```sh
 pip install cokuyo
@@ -30,6 +31,34 @@ It needs Python 3.10 or later. There are packages for Linux (x86-64 and ARM64, s
 Raspberry Pi with a system of 64 bits), Windows (x86-64) and macOS. Elsewhere, `pip`
 compiles it, which needs [Rust](https://rustup.rs) and a C compiler.
 
+## A driver of your own
+
+A program that reads a machine or a system by itself registers as an **External driver** in
+Cokuyo, which gives it a token. It uses only the variables in the table of that driver.
+
+```python
+with cokuyo.connect_driver("https://planta-norte", token=token) as oven:
+    oven.publish("/north/oven/temperature", 21.5)
+
+    # What people and other programs write, to take it to the device.
+    for news in oven.commands("/north/oven/target"):
+        if isinstance(news, cokuyo.Command):
+            try:
+                heat_to(news.value.data)
+            except OvenError as error:
+                news.failed(error)
+            else:
+                news.applied()
+```
+
+- While the program is away, its variables are marked as not trusted, and whoever writes one
+  that it takes to the device is told at once.
+- `publish_all` gives up to 10,000 values at once, which is the fast way.
+- `set_quality` marks some variables when the device does not answer.
+- `publish(..., late=True)` gives old values, which only go to the history.
+- A driver has one program at a time. When another one connects with the same token, this
+  one gets a `ReplacedError` and does not try again.
+
 ## When the connection is lost
 
 The SDK connects again by itself, first after about a second and then less often, up to
@@ -43,6 +72,9 @@ every 30 seconds.
   twice. After that it is a `WriteUnknownError`: it may be done or not.
 - **A write that the server refused** is never sent again by itself. After an order of 50
   and another of 60, a late 50 would win.
+- **What a driver publishes** is sent again for 10 seconds or for as long as the program
+  says. It is stored in order and never twice. Then the driver gives back the quality that
+  its variables had, and takes its commands again.
 
 To go on after a restart of the program, keep `last_seq` with your own data and give it to
 `follow_every(..., after=last_seq)`. The SDK keeps nothing on disk.
@@ -99,6 +131,13 @@ They read the address, the token and the fingerprint of the key from `COKUYO_ADD
 python examples/watch.py /north/line1/temperature
 python examples/write.py /north/pump1/speed 1200
 python examples/count.py /north/line1/boxes
+```
+
+`driver.py` is a simulated oven, whose token is that of an External driver with
+`/north/oven/*` in its table:
+
+```sh
+python examples/driver.py /north/oven
 ```
 
 ## License

@@ -10,6 +10,7 @@ from cokuyo.v1 import (
     auth_service_pb2,
     error_pb2,
     live_pb2,
+    publish_pb2,
     subscription_pb2,
     values_pb2,
 )
@@ -36,6 +37,7 @@ class Plant:
         self.refuse = None
         """The error of the next writes."""
         self.write_ids = {}
+        self.published = []
         self.asked = []
         self.pages = []
         """What it answers to who asks for the history: the cursors are positions."""
@@ -58,6 +60,9 @@ class Plant:
 
     def connect(self, token="token of the line", **more):
         return cokuyo.connect(self.address, token=token, **more)
+
+    def connect_driver(self, token="token of the oven", **more):
+        return cokuyo.connect_driver(self.address, token=token, **more)
 
     def _do(self, action):
         done = asyncio.run_coroutine_threadsafe(action, self._loop)
@@ -141,6 +146,9 @@ class Plant:
             asked = auth_service_pb2.LoginRequest.FromString(body)
             session.refresh_token = "refresh"
             answer = auth_service_pb2.LoginResponse(session=session)
+        elif what == "driver-login":
+            asked = auth_service_pb2.LoginDriverRequest.FromString(body)
+            answer = auth_service_pb2.LoginDriverResponse(session=session)
         else:
             asked = what
             answer = auth_service_pb2.LogoutResponse()
@@ -226,8 +234,12 @@ class Line:
                     limits = live_pb2.ConnectionLimits(
                         max_message_bytes=4 * 1024 * 1024, ping_interval_ms=10_000
                     )
-                    await self.say(welcome=live_pb2.Welcome(limits=limits))
+                    last = len(self.plant.published)
+                    welcome = live_pb2.Welcome(limits=limits, last_publish=last)
+                    await self.say(welcome=welcome)
                     self.plant.lines.add(self)
+                case "publish":
+                    await self.publish(message.publish)
                 case "request":
                     await self.answer(message.request)
 
@@ -251,6 +263,18 @@ class Line:
         await self.say(reply=reply)
         for message in then:
             await self.say(**message)
+
+    async def publish(self, publish):
+        plant = self.plant
+        number = publish.number
+        if plant.refuse is not None:
+            refused = publish_pb2.NotStored(number=number, error=plant.refuse)
+            await self.say(not_stored=refused)
+            return
+        assert number == len(plant.published) + 1
+        plant.published.append(publish)
+        if not plant.is_silent:
+            await self.say(stored=publish_pb2.Stored(number=number, seq=1))
 
     async def write(self, body, reply):
         self.plant.asked.append(body)

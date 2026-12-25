@@ -16,10 +16,11 @@ mod _native {
     use pyo3::prelude::*;
 
     #[pymodule_export]
-    use crate::client::{NativeClient, connect};
+    use crate::client::{NativeClient, connect, connect_driver};
     #[pymodule_export]
     use crate::follow::{
-        NativeFollowing, NativeFollowingEvery, NativeHistoryFile, NativeHistoryValues,
+        NativeCommand, NativeCommands, NativeFollowing, NativeFollowingEvery, NativeHistoryFile,
+        NativeHistoryValues,
     };
 
     #[pymodule_init]

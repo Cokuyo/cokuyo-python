@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+On the Rust SDK 0.4.0:
+
+- `connect_driver` and `Driver`, for the program of an External driver: it publishes values
+  and qualities, also old ones, and takes to its device what others write.
+
 ## 0.2.0
 
 On the Rust SDK 0.3.0:
