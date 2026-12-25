@@ -37,6 +37,10 @@ class Plant:
         """The error of the next writes."""
         self.write_ids = {}
         self.asked = []
+        self.pages = []
+        """What it answers to who asks for the history: the cursors are positions."""
+        self.file = []
+        """The parts of what it lets download. With ``None``, it is cut there."""
         self.lines = set()
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
@@ -63,6 +67,8 @@ class Plant:
         app = web.Application()
         app.router.add_get("/api/v1/live", self._live)
         app.router.add_post("/api/v1/auth/{what}", self._auth)
+        app.router.add_get("/api/v1/history", self._history)
+        app.router.add_get("/api/v1/history/export", self._export)
         self._runner = web.AppRunner(app, shutdown_timeout=0.1)
         await self._runner.setup()
         site = web.TCPSite(self._runner, "127.0.0.1", 0)
@@ -144,6 +150,27 @@ class Plant:
             body=answer.SerializeToString(),
             content_type="application/x-protobuf",
         )
+
+    async def _history(self, request):
+        self.asked.append(list(request.query.items()))
+        page = self.pages[int(request.query.get("cursor", 0))]
+        return web.Response(
+            status=403 if isinstance(page, error_pb2.Error) else 200,
+            body=page.SerializeToString(),
+            content_type="application/x-protobuf",
+        )
+
+    async def _export(self, request):
+        self.asked.append(list(request.query.items()))
+        response = web.StreamResponse(headers={"Content-Type": "text/csv"})
+        await response.prepare(request)
+        for part in self.file:
+            if part is None:
+                await asyncio.sleep(0.1)
+                request.transport.abort()
+                break
+            await response.write(part)
+        return response
 
     async def _live(self, request):
         if self.is_down:

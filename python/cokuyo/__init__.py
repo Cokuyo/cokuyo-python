@@ -14,6 +14,7 @@ connects again, follows the same variables and catches up.
 - `Client.follow_every` gives every change, in order, as programs that count or
   copy need.
 - `Client.read` and `Client.write` do it once.
+- `Client.history` gives what they had in the past, for a chart or a report.
 """
 
 from cokuyo._client import Client, Following, FollowingEvery, connect
@@ -30,6 +31,15 @@ from cokuyo._errors import (
     UntrustedError,
     VariablesError,
     WriteUnknownError,
+)
+from cokuyo._history import (
+    HistoryFile,
+    HistoryGap,
+    HistoryInterval,
+    HistorySeries,
+    HistoryValues,
+    Moment,
+    Past,
 )
 from cokuyo._native import __version__
 from cokuyo._values import (
@@ -62,13 +72,20 @@ __all__ = [
     "Following",
     "FollowingEvery",
     "Gap",
+    "HistoryFile",
+    "HistoryGap",
+    "HistoryInterval",
+    "HistorySeries",
+    "HistoryValues",
     "InvalidError",
     "Lost",
+    "Moment",
     "News",
     "NoAnswerError",
     "NotConnectedError",
     "NotUnderstoodError",
     "NothingLeftError",
+    "Past",
     "Quality",
     "Reading",
     "ServerError",

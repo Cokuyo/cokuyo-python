@@ -10,6 +10,7 @@ MIT license.
 python/cokuyo/       what programs use, with its types and its documentation
   _client.py         connect, Client, Following and FollowingEvery
   _values.py         values and news
+  _history.py        the past values, and their download
   _errors.py         the exceptions
 src/                 cokuyo._native, the private part in Rust
   runtime.rs         waiting from Python for what the Rust SDK does

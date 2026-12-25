@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+On the Rust SDK 0.3.0:
+
+- What variables had in the past: `history` for a chart or by intervals, `history_values`
+  value by value, and `download_history` as a CSV or Parquet file.
+
 ## 0.1.0
 
 The first version, on the Rust SDK 0.2.0:

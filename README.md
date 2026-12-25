@@ -1,7 +1,7 @@
 # cokuyo
 
 The Python SDK of [Cokuyo](https://github.com/Cokuyo), a SCADA platform. It follows,
-reads and writes the variables of a plant.
+reads and writes the variables of a plant, and gives their history.
 
 ```sh
 pip install cokuyo
@@ -49,6 +49,23 @@ To go on after a restart of the program, keep `last_seq` with your own data and 
 
 What happens with the connection goes to the logger `cokuyo` of
 [`logging`](https://docs.python.org/3/library/logging.html).
+
+## The history
+
+```python
+# What each hour was like, since the first of December at the plant.
+past = plant.history("/north/pump1/speed", "2026-12-01", every="1h")
+for hour in past.series[0].intervals:
+    print(hour.start, hour.average, hour.max)
+
+# Every value as a file, which pandas reads with `read_parquet`.
+file = plant.download_history("/north/pump1/speed", "2026-12-01", format="parquet")
+file.save("december.parquet")
+```
+
+Without `every`, `history` gives what a chart needs: each value of the variables that have
+few, and intervals of the others. `history_values` gives each one, in pages. When a
+download is cut, it ends with an error, so a part of the file is never taken for the whole.
 
 ## Whom to trust
 

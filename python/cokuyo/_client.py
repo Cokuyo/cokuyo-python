@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime, timedelta
 from numbers import Integral, Real
-from typing import TYPE_CHECKING, Any, Generic, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, overload
 
 from cokuyo import _native
 from cokuyo._errors import ClosedError, InvalidError
+from cokuyo._history import HistoryFile, HistoryValues, Moment, Past, moment
 from cokuyo._values import (
     EPOCH,
     Connection,
@@ -242,6 +243,105 @@ class Client:
             self._native.follow_every(_names(variables), after, give_up_after)
         )
 
+    def history(  # noqa: PLR0913
+        self,
+        variables: Variable | Iterable[Variable],
+        start: Moment,
+        end: Moment | None = None,
+        *,
+        every: str | None = None,
+        points: int | None = None,
+        time_zone: str | None = None,
+    ) -> Past:
+        """Give what some variables had in the past.
+
+        It gives what a chart needs: each value of the variables that have few, and
+        intervals of the others. With ``every``, it gives intervals of that length.
+
+            past = plant.history("/north/pump1/speed", "2026-12-01", every="1d")
+            for day in past.series[0].intervals:
+                print(day.start, day.average, day.max)
+
+        Args:
+            variables: One variable, or several: 100 at most.
+            start: The first moment, such as ``"2026-12-01"``, which is the start of
+                that day at the plant.
+            end: The moment after the last one. It is now unless it is given.
+            every: How long each interval is: seconds, minutes or hours that divide a
+                day exactly, such as ``"10s"``, ``"15m"`` or ``"6h"``, or one of
+                ``"1d"``, ``"1w"``, ``"1mo"`` and ``"1y"``.
+            points: How many points of each variable a chart can show, such as its
+                width in pixels: 1,000 unless it is given, and 10,000 at most.
+            time_zone: The one that says when each day starts, and of the moments
+                that do not say theirs, such as ``"America/Bogota"``. It is that of
+                the plant unless it is given.
+
+        Raises:
+            Error: When it could not be read. If one of the variables may not be
+                viewed, none is given.
+
+        """
+        past: Past = self._native.history(
+            _names(variables), *_range(start, end), every, points, time_zone
+        )
+        return past
+
+    def history_values(
+        self,
+        variables: Variable | Iterable[Variable],
+        start: Moment,
+        end: Moment | None = None,
+        *,
+        time_zone: str | None = None,
+    ) -> HistoryValues:
+        """Give every value that some variables had, in pages for a ``for``.
+
+        They come by days of UTC, and in each day by variables, so those of one
+        variable are always in order. The rest is as in `history`.
+        """
+        return HistoryValues(
+            self._native.history_values(
+                _names(variables), *_range(start, end), time_zone
+            )
+        )
+
+    def download_history(  # noqa: PLR0913
+        self,
+        variables: Variable | Iterable[Variable],
+        start: Moment,
+        end: Moment | None = None,
+        *,
+        every: str | None = None,
+        time_zone: str | None = None,
+        format: Literal["csv", "parquet"] = "csv",  # noqa: A002
+    ) -> HistoryFile:
+        """Download every value of some variables as one file of any size.
+
+            plant.download_history(
+                "/north/pump1/speed", "2026-12-01", format="parquet"
+            ).save("december.parquet")
+
+        With ``every``, it has what each interval was like. It leaves an entry in the
+        audit trail. The rest is as in `history`.
+
+        Args:
+            variables: One variable, or several: 100 at most.
+            start: The first moment.
+            end: The moment after the last one. It is now unless it is given.
+            every: How long each interval is.
+            time_zone: The one that says when each day starts.
+            format: The kind of file.
+
+        Raises:
+            Error: When it did not begin.
+
+        """
+        return HistoryFile(
+            self._native.download_history(
+                _names(variables), *_range(start, end), every, time_zone, format
+            )
+        )
+
     @property
     def connection(self) -> Connection:
         """How the live connection is, which programs show or log.
@@ -366,6 +466,10 @@ def _names(variables: Variable | Iterable[Variable]) -> list[Variable]:
     if isinstance(variables, int | str):
         return [variables]
     return list(variables)
+
+
+def _range(start: Moment, end: Moment | None) -> tuple[str, str | None]:
+    return moment(start), None if end is None else moment(end)
 
 
 def _micros(time: datetime) -> int:

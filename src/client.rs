@@ -4,13 +4,16 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
-use cokuyo::{Client, Connection, Login};
+use cokuyo::{Client, Connection, History, HistoryFormat, Login};
 use pyo3::prelude::*;
 
-use crate::convert::{Name, NewData, reading, stored};
+use crate::convert::{Name, NewData, past, reading, stored};
 use crate::ending::detached;
 use crate::errors::{closed, error, exception, invalid, refused_variables};
-use crate::follow::{Close, Followed, Follows, NativeFollowing, NativeFollowingEvery};
+use crate::follow::{
+    Close, Followed, Follows, NativeFollowing, NativeFollowingEvery, NativeHistoryFile,
+    NativeHistoryValues,
+};
 use crate::runtime::{Engine, seconds};
 
 #[pyfunction]
@@ -84,6 +87,23 @@ impl Drop for NativeClient {
 
 fn names(variables: Vec<Name>) -> Vec<cokuyo::VariableRef> {
     variables.into_iter().map(|Name(name)| name).collect()
+}
+
+fn in_range(
+    client: &Client,
+    variables: Vec<Name>,
+    start: String,
+    end: Option<String>,
+    time_zone: Option<String>,
+) -> History<'_> {
+    let mut history = client.history(names(variables), start);
+    if let Some(end) = end {
+        history = history.until(end);
+    }
+    if let Some(time_zone) = time_zone {
+        history = history.time_zone(time_zone);
+    }
+    history
 }
 
 #[pymethods]
@@ -193,6 +213,70 @@ impl NativeClient {
                 last_seq: AtomicU64::new(following.last_seq()),
                 followed: self.followed(following),
             })
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn history<'py>(
+        &self,
+        py: Python<'py>,
+        variables: Vec<Name>,
+        start: String,
+        end: Option<String>,
+        every: Option<String>,
+        points: Option<u32>,
+        time_zone: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let client = self.client(py)?;
+        let mut history = in_range(&client, variables, start, end, time_zone);
+        if let Some(every) = every {
+            history = history.every(every);
+        }
+        if let Some(points) = points {
+            history = history.points(points);
+        }
+        self.engine.wait(py, history.into_future(), |answer| {
+            past(py, answer.map_err(|why| error(py, &why))?)
+        })
+    }
+
+    fn history_values(
+        &self,
+        py: Python<'_>,
+        variables: Vec<Name>,
+        start: String,
+        end: Option<String>,
+        time_zone: Option<String>,
+    ) -> PyResult<NativeHistoryValues> {
+        let client = self.client(py)?;
+        let values = in_range(&client, variables, start, end, time_zone).values();
+        Ok(NativeHistoryValues(self.followed(values)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn download_history(
+        &self,
+        py: Python<'_>,
+        variables: Vec<Name>,
+        start: String,
+        end: Option<String>,
+        every: Option<String>,
+        time_zone: Option<String>,
+        format: &str,
+    ) -> PyResult<NativeHistoryFile> {
+        let format = match format {
+            "csv" => HistoryFormat::Csv,
+            "parquet" => HistoryFormat::Parquet,
+            _ => return Err(invalid(py, "a file is \"csv\" or \"parquet\"")),
+        };
+        let client = self.client(py)?;
+        let mut history = in_range(&client, variables, start, end, time_zone);
+        if let Some(every) = every {
+            history = history.every(every);
+        }
+        self.engine.wait(py, history.download(format), |file| {
+            let file = file.map_err(|why| error(py, &why))?;
+            Ok(NativeHistoryFile(self.followed(file)))
         })
     }
 

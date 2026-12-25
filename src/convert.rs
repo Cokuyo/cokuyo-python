@@ -2,7 +2,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cokuyo::{Batch, Change, Data, EveryNews, News, Quality, Reading, Stored, Value, VariableRef};
+use cokuyo::{
+    Batch, Change, Data, EveryNews, HistoryInterval, HistorySeries, News, Past, Quality, Reading,
+    Stored, Value, VariableRef,
+};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -16,7 +19,11 @@ struct Classes {
     batch: Py<PyAny>,
     change: Py<PyAny>,
     gap: Py<PyAny>,
+    history_gap: Py<PyAny>,
+    history_interval: Py<PyAny>,
+    history_series: Py<PyAny>,
     lost: Py<PyAny>,
+    past: Py<PyAny>,
     reading: Py<PyAny>,
     start: Py<PyAny>,
     stored: Py<PyAny>,
@@ -35,13 +42,19 @@ fn classes(py: Python<'_>) -> PyResult<&'static Classes> {
     CLASSES.get_or_try_init(py, || {
         let module = py.import("cokuyo._values")?;
         let class = |name: &str| module.getattr(name).map(Bound::unbind);
+        let history = py.import("cokuyo._history")?;
+        let of_history = |name: &str| history.getattr(name).map(Bound::unbind);
         let quality = module.getattr("Quality")?;
         let quality = |name: &str| quality.getattr(name).map(Bound::unbind);
         Ok(Classes {
             batch: class("Batch")?,
             change: class("Change")?,
             gap: class("Gap")?,
+            history_gap: of_history("HistoryGap")?,
+            history_interval: of_history("HistoryInterval")?,
+            history_series: of_history("HistorySeries")?,
             lost: class("Lost")?,
+            past: of_history("Past")?,
             reading: class("Reading")?,
             start: class("Start")?,
             stored: class("Stored")?,
@@ -120,18 +133,22 @@ fn time(py: Python<'_>, time: SystemTime) -> PyResult<Bound<'_, PyAny>> {
     classes(py)?.epoch.bind(py).add(since)
 }
 
-fn value<'py>(py: Python<'py>, value: Option<Value>) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
+fn data(py: Python<'_>, data: Data) -> PyResult<Bound<'_, PyAny>> {
+    match data {
+        Data::Int(data) => data.into_bound_py_any(py),
+        Data::Float(data) => data.into_bound_py_any(py),
+        Data::Bool(data) => data.into_bound_py_any(py),
+        Data::Text(data) => data.into_bound_py_any(py),
+    }
+}
+
+/// A quality, and why it is so.
+fn quality(
+    py: Python<'_>,
+    quality: Quality,
+) -> PyResult<(&'static Py<PyAny>, Option<&'static str>)> {
     let classes = classes(py)?;
-    let data = match value.data {
-        Data::Int(data) => data.into_bound_py_any(py)?,
-        Data::Float(data) => data.into_bound_py_any(py)?,
-        Data::Bool(data) => data.into_bound_py_any(py)?,
-        Data::Text(data) => data.into_bound_py_any(py)?,
-    };
-    let (quality, reason) = match value.quality {
+    let (quality, reason) = match quality {
         Quality::Good => (&classes.good, None),
         Quality::Uncertain(reason) => (&classes.uncertain, reason),
         Quality::Bad(reason) => (&classes.bad, reason),
@@ -140,8 +157,81 @@ fn value<'py>(py: Python<'py>, value: Option<Value>) -> PyResult<Option<Bound<'p
         let name = reason.as_str_name();
         name.strip_prefix("REASON_").unwrap_or(name)
     });
-    let arguments = (data, time(py, value.time)?, quality, reason);
-    classes.value.bind(py).call1(arguments).map(Some)
+    Ok((quality, reason))
+}
+
+fn value<'py>(py: Python<'py>, value: Option<Value>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let (quality, reason) = quality(py, value.quality)?;
+    let arguments = (
+        data(py, value.data)?,
+        time(py, value.time)?,
+        quality,
+        reason,
+    );
+    classes(py)?.value.bind(py).call1(arguments).map(Some)
+}
+
+/// Each of some things as Python has it, in a tuple.
+fn each<'py, T>(
+    py: Python<'py>,
+    all: Vec<T>,
+    one: impl Fn(Python<'py>, T) -> PyResult<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let all = all.into_iter().map(|of_it| one(py, of_it));
+    PyTuple::new(py, all.collect::<PyResult<Vec<_>>>()?)
+}
+
+pub(crate) fn past(py: Python<'_>, past: Past) -> PyResult<Bound<'_, PyAny>> {
+    let arguments = (
+        each(py, past.series, series)?,
+        past.interval,
+        past.since.map(|since| time(py, since)).transpose()?,
+        each(py, past.gaps, |py, gap| {
+            let arguments = (time(py, gap.from)?, time(py, gap.to)?);
+            classes(py)?.history_gap.bind(py).call1(arguments)
+        })?,
+        time(py, past.from)?,
+        time(py, past.to)?,
+        past.time_zone,
+    );
+    classes(py)?.past.bind(py).call1(arguments)
+}
+
+fn series(py: Python<'_>, series: HistorySeries) -> PyResult<Bound<'_, PyAny>> {
+    let values = series
+        .values
+        .into_iter()
+        .map(|of_it| value(py, Some(of_it)));
+    let arguments = (
+        series.id,
+        series.path,
+        value(py, series.before)?,
+        PyTuple::new(py, values.collect::<PyResult<Vec<_>>>()?)?,
+        each(py, series.intervals, interval)?,
+    );
+    classes(py)?.history_series.bind(py).call1(arguments)
+}
+
+fn interval(py: Python<'_>, interval: HistoryInterval) -> PyResult<Bound<'_, PyAny>> {
+    let known = |known: Option<Data>| known.map(|known| data(py, known)).transpose();
+    let (quality, reason) = quality(py, interval.quality)?;
+    let arguments = (
+        time(py, interval.start)?,
+        time(py, interval.end)?,
+        interval.changes,
+        interval.valued,
+        interval.good,
+        interval.average,
+        known(interval.min)?,
+        known(interval.max)?,
+        known(interval.last)?,
+        quality,
+        reason,
+    );
+    classes(py)?.history_interval.bind(py).call1(arguments)
 }
 
 pub(crate) fn reading<'py>(
